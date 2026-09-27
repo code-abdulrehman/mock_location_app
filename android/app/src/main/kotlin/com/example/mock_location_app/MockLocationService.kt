@@ -3,6 +3,7 @@ package com.example.mock_location_app
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -136,10 +137,20 @@ class MockLocationService : Service() {
             latitude,
             longitude
         )
+        // Tapping the ongoing notification opens the app.
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+            ?.apply { addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP) }
+        val contentIntent = PendingIntent.getActivity(
+            this,
+            0,
+            launchIntent ?: Intent(),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Mock location active")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setContentIntent(contentIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()

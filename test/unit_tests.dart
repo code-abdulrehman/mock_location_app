@@ -1,0 +1,400 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:maplibre_gl/maplibre_gl.dart';
+import 'package:mock_location_app/config/simulation_constants.dart';
+import 'package:mock_location_app/controllers/movement_controller.dart';
+import 'package:mock_location_app/models/road_segment.dart';
+import 'package:mock_location_app/models/simulated_location.dart';
+import 'package:mock_location_app/models/vehicle_config.dart';
+import 'package:mock_location_app/models/vehicle_type.dart';
+import 'package:mock_location_app/services/road_matching_service.dart';
+
+RoadSegment segment(
+  int wayId,
+  List<LatLng> points, {
+  Map<String, String> tags = const {'highway': 'residential'},
+  int? onewayDirection,
+}) {
+  final allowed = <VehicleType>{
+    for (final vehicle in VehicleType.values)
+      if (VehicleConfig.isWayAllowed(tags, vehicle)) vehicle,
+  };
+  return RoadSegment(
+    wayId: wayId,
+    name: tags['name'],
+    highway: tags['highway'] ?? 'unknown',
+    points: points,
+    allowedVehicles: allowed,
+    onewayDirection: onewayDirection ?? VehicleConfig.onewayDirection(tags),
+    tags: tags,
+  );
+}
+
+void main() {
+  group('publish interval (spec §12)', () {
+    test('clamps to the hard-coded 500–10000 ms bounds', () {
+      expect(SimulationConstants.clampPublishInterval(0), 500);
+      expect(SimulationConstants.clampPublishInterval(-100), 500);
+      expect(SimulationConstants.clampPublishInterval(999999), 10000);
+      expect(SimulationConstants.clampPublishInterval(2500), 2500);
+    });
+
+    test('defaults to 2500 ms and all chips are in range', () {
+      expect(SimulationConstants.defaultPublishIntervalMs, 2500);
+      for (final ms in SimulationConstants.publishIntervalOptionsMs) {
+        expect(SimulationConstants.clampPublishInterval(ms), ms);
+      }
+      expect(SimulationConstants.publishIntervalOptionsMs, hasLength(7));
+    });
+  });
+
+  group('speed bounds (spec §4)', () {
+    test('min < default < max for every vehicle', () {
+      for (final vehicle in VehicleType.values) {
+        final config = VehicleConfig.of(vehicle);
+        expect(config.minSpeedKmh, lessThan(config.defaultSpeedKmh),
+            reason: vehicle.name);
+        expect(config.defaultSpeedKmh, lessThan(config.maxSpeedKmh),
+            reason: vehicle.name);
+      }
+    });
+  });
+
+  group('vehicle access rules (spec §7)', () {
+    test('cars cannot use footways, walkers can', () {
+      const footway = {'highway': 'footway'};
+      expect(VehicleConfig.isWayAllowed(footway, VehicleType.car), isFalse);
+      expect(VehicleConfig.isWayAllowed(footway, VehicleType.walking), isTrue);
+    });
+
+    test('bicycles may use cycleways', () {
+      const cycleway = {'highway': 'cycleway'};
+      expect(VehicleConfig.isWayAllowed(cycleway, VehicleType.bicycle), isTrue);
+      expect(VehicleConfig.isWayAllowed(cycleway, VehicleType.car), isFalse);
+    });
+
+    test('hard-blocked highways are unusable for everyone', () {
+      const proposed = {'highway': 'proposed'};
+      for (final vehicle in VehicleType.values) {
+        expect(VehicleConfig.isWayAllowed(proposed, vehicle), isFalse);
+      }
+    });
+
+    test('private access blocks motor vehicles', () {
+      const service = {'highway': 'service', 'access': 'private'};
+      expect(VehicleConfig.isWayAllowed(service, VehicleType.car), isFalse);
+      expect(VehicleConfig.isWayAllowed(service, VehicleType.walking), isTrue);
+    });
+
+    test('oneway direction parsing', () {
+      expect(VehicleConfig.onewayDirection({'oneway': 'yes'}), 1);
+      expect(VehicleConfig.onewayDirection({'oneway': '-1'}), -1);
+      expect(VehicleConfig.onewayDirection({'oneway': 'no'}), 0);
+      expect(VehicleConfig.onewayDirection(const {}), 0);
+    });
+  });
+
+  group('geo helpers + turn classification (spec §6)', () {
+    test('haversine distance sanity', () {
+      expect(haversineMeters(const LatLng(0, 0), const LatLng(0, 0)), 0);
+      expect(
+        haversineMeters(const LatLng(0, 0), const LatLng(0.001, 0)),
+        closeTo(111.2, 1),
+      );
+    });
+
+    test('bearing delta wraps around north', () {
+      expect(signedBearingDelta(350, 10), closeTo(20, 0.001));
+      expect(signedBearingDelta(10, 350), closeTo(-20, 0.001));
+    });
+
+    test('turn classification buckets', () {
+      expect(classifyTurn(0, 10), TurnDirection.forward);
+      expect(classifyTurn(0, -20), TurnDirection.forward);
+      expect(classifyTurn(0, 90), TurnDirection.right);
+      expect(classifyTurn(0, -90), TurnDirection.left);
+      expect(classifyTurn(0, 170), TurnDirection.backward);
+      expect(classifyTurn(350, 10), TurnDirection.forward);
+    });
+  });
+
+  group('Overpass way parsing (spec §7)', () {
+    test('parses geometry, tags and access decisions', () {
+      final segment = RoadSegment.fromOverpassWay({
+        'id': 123,
+        'tags': {
+          'highway': 'residential',
+          'name': 'Main Street',
+          'oneway': 'yes',
+        },
+        'geometry': [
+          {'lat': 24.860, 'lon': 67.000},
+          {'lat': 24.861, 'lon': 67.000},
+        ],
+      });
+      expect(segment, isNotNull);
+      expect(segment!.wayId, 123);
+      expect(segment.name, 'Main Street');
+      expect(segment.highway, 'residential');
+      expect(segment.points, hasLength(2));
+      expect(segment.onewayDirection, 1);
+      expect(segment.allows(VehicleType.car), isTrue);
+      expect(segment.allows(VehicleType.walking), isTrue);
+    });
+
+    test('rejects degenerate geometry and unknown ways', () {
+      expect(
+        RoadSegment.fromOverpassWay({
+          'id': 1,
+          'geometry': [
+            {'lat': 0, 'lon': 0},
+          ],
+          'tags': {'highway': 'residential'},
+        }),
+        isNull,
+      );
+      expect(
+        RoadSegment.fromOverpassWay({
+          'id': 2,
+          'geometry': [
+            {'lat': 0, 'lon': 0},
+            {'lat': 0, 'lon': 1},
+          ],
+          'tags': {'highway': 'proposed'},
+        }),
+        isNull,
+      );
+      expect(RoadSegment.fromOverpassWay({'geometry': []}), isNull);
+    });
+  });
+
+  group('road graph routing (spec §7)', () {
+    // A plus-shaped junction: horizontal + vertical ways sharing the exact
+    // coordinate (0.001, 0) so they stitch, plus an isolated way far away.
+    final horizontal = segment(1, const [
+      LatLng(0, 0),
+      LatLng(0, 0.001),
+      LatLng(0, 0.002),
+    ]);
+    final vertical = segment(2, const [
+      LatLng(-0.001, 0.001),
+      LatLng(0, 0.001),
+      LatLng(0.001, 0.001),
+    ]);
+    final isolated = segment(3, const [
+      LatLng(10, 10),
+      LatLng(10.001, 10),
+    ]);
+
+    RoadGraph buildGraph() {
+      final graph = RoadGraph();
+      graph.addSegments([horizontal, vertical, isolated]);
+      return graph;
+    }
+
+    test('shared coordinates stitch, counts dedupe by way id', () {
+      final graph = buildGraph();
+      expect(graph.segmentCount, 3);
+      expect(graph.isEmpty, isFalse);
+      // + junction: 3 + 3 points, minus 1 shared => 5 unique nodes.
+      expect(graph.nodeCount, 5);
+      // Re-adding the same way must not duplicate the graph.
+      graph.addSegments([horizontal]);
+      expect(graph.segmentCount, 3);
+      expect(graph.nodeCount, 5);
+    });
+
+    test('project snaps to the nearest usable road within the radius', () {
+      final graph = buildGraph();
+      final projection = graph.project(const LatLng(0.0001, 0.001),
+          VehicleType.car);
+      expect(projection, isNotNull);
+      expect(projection!.distanceMeters, lessThan(30));
+      expect(projection.t, inInclusiveRange(0, 1));
+    });
+
+    test('far-away positions do not snap (no teleporting)', () {
+      final graph = buildGraph();
+      expect(
+        graph.project(const LatLng(0.02, 0.02), VehicleType.car),
+        isNull,
+      );
+    });
+
+    test('vehicles without access never snap onto a road', () {
+      final footwayOnly = RoadGraph()
+        ..addSegments([
+          segment(9, const [LatLng(0, 0), LatLng(0, 0.001)],
+              tags: const {'highway': 'footway'}),
+        ]);
+      expect(
+        footwayOnly.project(const LatLng(0.0001, 0), VehicleType.car),
+        isNull,
+      );
+      expect(
+        footwayOnly.project(const LatLng(0.0001, 0), VehicleType.walking),
+        isNotNull,
+      );
+    });
+
+    test('A* plans across the junction and fails when disconnected', () {
+      final graph = buildGraph();
+      final plan = graph.plan(
+        start: const LatLng(0, 0),
+        goal: const LatLng(0.001, 0.001),
+        vehicle: VehicleType.car,
+      );
+      expect(plan, isNotNull);
+      expect(plan!.edges, isNotEmpty);
+      expect(plan.startT, inInclusiveRange(0, 1));
+      expect(plan.endT, inInclusiveRange(0, 1));
+
+      // The isolated way shares no nodes with the junction.
+      final disconnected = graph.plan(
+        start: const LatLng(0, 0),
+        goal: const LatLng(10.0005, 10),
+        vehicle: VehicleType.car,
+      );
+      expect(disconnected, isNull);
+    });
+
+    test('oneway against travel is refused for cars', () {
+      // One-way westbound: direction applies along node order (index 0 -> 1),
+      // so eastbound travel (t increases) is forbidden for cars.
+      final westbound = RoadGraph()
+        ..addSegments([
+          segment(4, const [LatLng(0, 0.001), LatLng(0, 0)],
+              tags: const {'highway': 'residential', 'oneway': 'yes'}),
+        ]);
+
+      final withTraffic = westbound.plan(
+        start: const LatLng(0, 0.0008),
+        goal: const LatLng(0, 0.0002),
+        vehicle: VehicleType.car,
+      );
+      expect(withTraffic, isNotNull);
+
+      final againstTraffic = westbound.plan(
+        start: const LatLng(0, 0.0002),
+        goal: const LatLng(0, 0.0008),
+        vehicle: VehicleType.car,
+      );
+      expect(againstTraffic, isNull);
+
+      // Walkers ignore oneways.
+      final walking = westbound.plan(
+        start: const LatLng(0, 0.0002),
+        goal: const LatLng(0, 0.0008),
+        vehicle: VehicleType.walking,
+      );
+      expect(walking, isNotNull);
+    });
+  });
+
+  group('movement engine (spec §6)', () {
+    /// Attaches to a small residential road under the fix coordinates so the
+    /// engine exercises the real acceleration/movement path.
+    MovementController makeEngine({
+      required VehicleType vehicleType,
+      required double targetKmh,
+      double latitude = 24.8607,
+      double longitude = 67.0010,
+    }) {
+      final network = RoadNetwork();
+      network.graph.addSegments([
+        segment(100, [
+          LatLng(latitude, longitude),
+          LatLng(latitude + 0.002, longitude),
+        ]),
+      ]);
+      var fix = SimulatedLocation(
+        latitude: latitude,
+        longitude: longitude,
+        speedMps: 0,
+        bearing: 0,
+        vehicleType: vehicleType,
+      );
+      return MovementController(
+        network: network,
+        currentFix: () => fix,
+        emitFix: (next) => fix = next,
+        engineActive: () => true,
+        vehicle: () => vehicleType,
+        targetSpeedKmh: () => targetKmh,
+        onArrived: (_) {},
+      );
+    }
+
+    test('speed ramps up from standstill, bounded by the target', () {
+      final engine =
+          makeEngine(vehicleType: VehicleType.car, targetKmh: 36);
+      engine.press(Control.forward);
+
+      // First tick: still (almost) at standstill — no teleport, no instant
+      // speed jump.
+      engine.debugTick(0.001);
+      expect(engine.speedMps, lessThan(1.0));
+
+      // 1.2 s of acceleration at target 36 km/h (10 m/s) reaches the target.
+      for (var i = 0; i < 12; i++) {
+        engine.debugTick(0.1);
+      }
+      expect(engine.speedMps, closeTo(10, 0.01));
+
+      // Never exceeds the target, even with more time.
+      for (var i = 0; i < 12; i++) {
+        engine.debugTick(0.1);
+      }
+      expect(engine.speedMps, closeTo(10, 0.01));
+      engine.release(Control.forward);
+    });
+
+    test('release decelerates to a full stop', () {
+      final engine =
+          makeEngine(vehicleType: VehicleType.car, targetKmh: 36);
+      engine.press(Control.forward);
+      for (var i = 0; i < 15; i++) {
+        engine.debugTick(0.1);
+      }
+      expect(engine.speedMps, greaterThan(5));
+
+      engine.release(Control.forward);
+      for (var i = 0; i < 15; i++) {
+        engine.debugTick(0.1);
+      }
+      expect(engine.speedMps, 0);
+      expect(engine.isMoving, isFalse);
+    });
+
+    test('off-road the vehicle never invents a position (spec §7)', () {
+      // A (0, 0) fix is rejected by the road attach, so no position may be
+      // fabricated and the engine must report why it cannot drive.
+      final engine = makeEngine(
+        vehicleType: VehicleType.car,
+        targetKmh: 50,
+        latitude: 0,
+        longitude: 0,
+      );
+      engine.press(Control.forward);
+      for (var i = 0; i < 20; i++) {
+        engine.debugTick(0.1);
+      }
+      expect(engine.position, isNull);
+      expect(engine.hasRoadEdge, isFalse);
+      expect(engine.speedMps, 0);
+      expect(engine.statusMessage.value, isNotNull);
+      engine.release(Control.forward);
+      engine.reset();
+      expect(engine.statusMessage.value, isNull);
+    });
+
+    test('destination tracking + manual override cancels autopilot', () {
+      final engine =
+          makeEngine(vehicleType: VehicleType.car, targetKmh: 50);
+      engine.setDestination(const LatLng(0.001, 0.001));
+      expect(engine.destination, isNotNull);
+      engine.clearDestination();
+      expect(engine.destination, isNull);
+      engine.reset();
+    });
+  });
+}

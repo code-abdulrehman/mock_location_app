@@ -3,6 +3,7 @@ package com.example.mock_location_app
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
@@ -229,10 +230,21 @@ class MainActivity : FlutterActivity() {
             }
             notificationManager.createNotificationChannel(channel)
 
+            // Tapping the notification opens (or resumes) the app.
+            val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+                ?.apply { addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP) }
+            val contentIntent = PendingIntent.getActivity(
+                this,
+                0,
+                launchIntent ?: Intent(),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
             val notification = android.app.Notification.Builder(this, ARRIVAL_CHANNEL_ID)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setSmallIcon(android.R.drawable.ic_menu_directions)
+                .setContentIntent(contentIntent)
                 .setAutoCancel(true)
                 .build()
             notificationManager.notify(ARRIVAL_NOTIFICATION_ID, notification)

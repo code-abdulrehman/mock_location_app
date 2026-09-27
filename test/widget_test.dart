@@ -91,13 +91,21 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
   }
 
+  /// The Map tab is the default; the Phase 1 assertions live on Override.
+  Future<void> pumpOverrideTab(WidgetTester tester) async {
+    await pumpApp(tester);
+    await tester.tap(find.text('Override'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
   Future<void> disposeApp(WidgetTester tester) async {
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
   }
 
   testWidgets('shows the current location and default inputs', (tester) async {
-    await pumpApp(tester);
+    await pumpOverrideTab(tester);
 
     expect(find.text('Mock Location Tester'), findsOneWidget);
     expect(find.text('24.860700'), findsOneWidget);
@@ -114,7 +122,7 @@ void main() {
   });
 
   testWidgets('rejects an out of range latitude', (tester) async {
-    await pumpApp(tester);
+    await pumpOverrideTab(tester);
 
     await tester.enterText(
       find.widgetWithText(TextFormField, '24.8607'),
@@ -139,7 +147,7 @@ void main() {
 
   testWidgets('starts mock location with the entered coordinates',
       (tester) async {
-    await pumpApp(tester);
+    await pumpOverrideTab(tester);
 
     final primaryButton = find.widgetWithText(ElevatedButton, 'Change Location');
     await tester.ensureVisible(primaryButton);
@@ -164,7 +172,7 @@ void main() {
   });
 
   testWidgets('stops a running mock location', (tester) async {
-    await pumpApp(tester);
+    await pumpOverrideTab(tester);
 
     final primaryButton = find.widgetWithText(ElevatedButton, 'Change Location');
     await tester.ensureVisible(primaryButton);
@@ -195,7 +203,7 @@ void main() {
   testWidgets('warns when the app is not the selected mock location app',
       (tester) async {
     mockAppSelected = false;
-    await pumpApp(tester);
+    await pumpOverrideTab(tester);
 
     expect(find.text('NOT SELECTED'), findsOneWidget);
     expect(

@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config/simulation_constants.dart';
@@ -10,7 +13,9 @@ import '../models/vehicle_type.dart';
 import '../services/location_service.dart';
 import '../services/map_service.dart';
 import '../services/permission_service.dart';
+import '../services/road_matching_service.dart';
 import '../services/simulation_service.dart';
+import 'movement_controller.dart';
 
 /// Outcome of a start/update/stop request, mapped onto Tab 1's existing
 /// message strings so the original UI stays untouched (spec §14).
@@ -42,9 +47,29 @@ class OperationResult {
 class SimulationController extends ChangeNotifier {
   SimulationController() {
     _publish.start(fixProvider: () => _current);
+    roadNetwork = RoadNetwork();
+    movement = MovementController(
+      network: roadNetwork,
+      currentFix: () => _current,
+      emitFix: applyMovementFix,
+      engineActive: () => engineShouldRun,
+      vehicle: () => _vehicleType,
+      targetSpeedKmh: () => _speedKmh,
+      onArrived: _handleArrival,
+    );
   }
 
   final SimulationService _publish = SimulationService();
+
+  /// Local OSM graph + Overpass cell cache shared by both tabs.
+  late final RoadNetwork roadNetwork;
+
+  /// The road-constrained movement engine behind Tab 2's controls.
+  late final MovementController movement;
+
+  /// Transient "Destination reached" banner source (spec: arrival
+  /// notification + in-app feedback).
+  final ValueNotifier<String?> arrivalMessage = ValueNotifier<String?>(null);
 
   SimulationState _state = SimulationState.idle;
   SimulatedLocation _current = SimulatedLocation(
@@ -63,6 +88,8 @@ class SimulationController extends ChangeNotifier {
   double _speedKmh = SimulationConstants.defaultSpeedKmh[VehicleType.car]!;
   int _intervalMs = SimulationConstants.defaultPublishIntervalMs;
   bool _cameraFollow = true;
+  bool _notificationsEnabled = true;
+  bool _showToasts = true;
   MapStyle _mapStyle = MapService.defaultStyle;
   bool _mockActive = false;
   bool _settingsLoaded = false;
@@ -76,6 +103,8 @@ class SimulationController extends ChangeNotifier {
   double get speedKmh => _speedKmh;
   int get publishIntervalMs => _intervalMs;
   bool get cameraFollow => _cameraFollow;
+  bool get notificationsEnabled => _notificationsEnabled;
+  bool get showToasts => _showToasts;
   MapStyle get mapStyle => _mapStyle;
   bool get mockActive => _mockActive;
   bool get settingsLoaded => _settingsLoaded;
@@ -111,6 +140,8 @@ class SimulationController extends ChangeNotifier {
         _mapStyle = MapStyle.values[styleIndex];
       }
       _cameraFollow = prefs.getBool('cameraFollow') ?? true;
+      _notificationsEnabled = prefs.getBool('notificationsEnabled') ?? true;
+      _showToasts = prefs.getBool('showToasts') ?? true;
       final vehicleName = prefs.getString('vehicleType');
       if (vehicleName != null) {
         for (final type in VehicleType.values) {
@@ -219,6 +250,7 @@ class SimulationController extends ChangeNotifier {
       _mockActive = true;
       _emitFix();
       _publish.start(fixProvider: () => _current, intervalMs: _intervalMs);
+      movement.syncTo(fix);
       _setState(SimulationState.running);
       return OperationResult(
         success: true,
@@ -305,6 +337,7 @@ class SimulationController extends ChangeNotifier {
     if (wasActive) _setState(SimulationState.stopping);
 
     _publish.stop();
+    movement.reset();
     try {
       await LocationService.stopMockLocation();
       _mockActive = false;
@@ -375,6 +408,7 @@ class SimulationController extends ChangeNotifier {
       speedMps: _state == SimulationState.running ? _speedKmh / 3.6 : 0,
     );
     _emitFix();
+    movement.onVehicleChanged();
     _saveString('vehicleType', type.name);
     _saveDouble('speedKmh', _speedKmh);
     notifyListeners();
@@ -404,11 +438,52 @@ class SimulationController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setNotificationsEnabled(bool value) {
+    if (value == _notificationsEnabled) return;
+    _notificationsEnabled = value;
+    _saveBool('notificationsEnabled', value);
+    notifyListeners();
+  }
+
+  void setShowToasts(bool value) {
+    if (value == _showToasts) return;
+    _showToasts = value;
+    _saveBool('showToasts', value);
+    notifyListeners();
+  }
+
   // ----------------------------------------------------------------- helpers
+
+  /// Rebuild listeners after engine-only changes (destination, autopilot)
+  /// that the [MovementController] (a plain object) cannot announce itself.
+  void refresh() => notifyListeners();
 
   void _setState(SimulationState next) {
     if (next == _state) return;
     _state = next;
+    // The movement engine only ticks while the session is RUNNING (spec §11):
+    // PAUSED freezes the vehicle but the native publisher keeps the last fix.
+    if (next == SimulationState.running) {
+      movement.startTicker();
+    } else {
+      movement.stopTicker();
+    }
+    notifyListeners();
+  }
+
+  void _handleArrival(LatLng destination) {
+    arrivalMessage.value =
+        'Destination reached at '
+        '${destination.latitude.toStringAsFixed(5)}, '
+        '${destination.longitude.toStringAsFixed(5)}';
+    if (_notificationsEnabled) {
+      unawaited(LocationService.showArrivalNotification(
+        'Destination reached',
+        'The simulated vehicle arrived at '
+        '${destination.latitude.toStringAsFixed(5)}, '
+        '${destination.longitude.toStringAsFixed(5)}',
+      ));
+    }
     notifyListeners();
   }
 
@@ -419,6 +494,8 @@ class SimulationController extends ChangeNotifier {
   @override
   void dispose() {
     _publish.stop();
+    movement.reset();
+    arrivalMessage.dispose();
     fix.dispose();
     super.dispose();
   }

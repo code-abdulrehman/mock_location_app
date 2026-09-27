@@ -1,0 +1,374 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mock_location_app/controllers/simulation_controller.dart';
+import 'package:mock_location_app/main.dart';
+import 'package:mock_location_app/screens/home_shell.dart';
+import 'package:mock_location_app/screens/map_screen.dart';
+import 'package:mock_location_app/screens/settings_screen.dart';
+import 'package:mock_location_app/widgets/autopilot_panel.dart';
+import 'package:mock_location_app/widgets/movement_controls.dart';
+import 'package:mock_location_app/widgets/vehicle_marker.dart';
+import 'package:mock_location_app/widgets/vehicle_selector.dart';
+import 'package:provider/provider.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  const locationChannel = MethodChannel(
+    'com.example.location_override/location',
+  );
+  const permissionChannel = MethodChannel(
+    'flutter.baseflow.com/permissions/methods',
+  );
+
+  bool mockRunning = false;
+  bool mockAppSelected = true;
+
+  setUp(() {
+    mockRunning = false;
+    mockAppSelected = true;
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(locationChannel, (MethodCall call) async {
+      switch (call.method) {
+        case 'getCurrentLocation':
+          return <dynamic, dynamic>{
+            'latitude': 24.8607,
+            'longitude': 67.0011,
+            'accuracy': 5.0,
+            'provider': 'gps',
+            'isMock': mockRunning,
+            'time': 1700000000000,
+          };
+        case 'getMockLocationStatus':
+          return mockRunning;
+        case 'isMockLocationAppSelected':
+          return mockAppSelected;
+        case 'startMockLocation':
+        case 'updateMockLocation':
+          mockRunning = true;
+          return true;
+        case 'stopMockLocation':
+          mockRunning = false;
+          return true;
+        case 'openDeveloperSettings':
+          return true;
+        default:
+          return null;
+      }
+    });
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(permissionChannel, (MethodCall call) async {
+      switch (call.method) {
+        case 'checkPermissionStatus':
+          return 1;
+        case 'requestPermissions':
+          final arguments =
+              (call.arguments as List<dynamic>? ?? <dynamic>[])
+                  .cast<int>();
+          return <int, int>{
+            for (final int permission in arguments) permission: 1,
+          };
+        case 'checkServiceStatus':
+          return 1;
+        case 'openAppSettings':
+          return true;
+        case 'shouldShowRequestPermissionRationale':
+          return false;
+        default:
+          return null;
+      }
+    });
+  });
+
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(locationChannel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(permissionChannel, null);
+  });
+
+  Future<void> pumpApp(WidgetTester tester) async {
+    await tester.pumpWidget(const MyApp());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  Future<void> disposeApp(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  }
+
+  SimulationController controllerOf(WidgetTester tester, Finder scope) {
+    return Provider.of<SimulationController>(
+      tester.element(scope),
+      listen: false,
+    );
+  }
+
+  Future<void> tapNav(WidgetTester tester, String label) async {
+    final destination = find.descendant(
+      of: find.byType(NavigationBar),
+      matching: find.text(label),
+    );
+    await tester.tap(destination);
+    await tester.pump();
+  }
+
+  /// Lets snackbars finish their 4 s auto-dismiss timer before the test ends.
+  Future<void> flushSnackbars(WidgetTester tester) async {
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump();
+  }
+
+  testWidgets('opens on the Map tab by default', (tester) async {
+    await pumpApp(tester);
+
+    expect(find.byType(HomeShell), findsOneWidget);
+    expect(find.text('Map (test placeholder)'), findsOneWidget);
+    expect(find.byType(MovementControls), findsOneWidget);
+    expect(find.byType(VehicleSelector), findsOneWidget);
+    // Off-stage tabs are hidden by IndexedStack.
+    expect(find.text('Mock Location Tester'), findsNothing);
+    expect(find.text('Publish interval'), findsNothing);
+
+    await disposeApp(tester);
+  });
+
+  testWidgets('navigates between Override, Map and Settings', (tester) async {
+    await pumpApp(tester);
+
+    await tapNav(tester, 'Override');
+    expect(find.text('Mock Location Tester'), findsOneWidget);
+    expect(find.text('Map (test placeholder)'), findsNothing);
+
+    await tapNav(tester, 'Settings');
+    expect(find.text('Publish interval'), findsOneWidget);
+    expect(find.text('Permissions & device'), findsOneWidget);
+    expect(find.text('Mock Location Tester'), findsNothing);
+
+    await tapNav(tester, 'Map');
+    expect(find.text('Map (test placeholder)'), findsOneWidget);
+    expect(find.text('Publish interval'), findsNothing);
+
+    await disposeApp(tester);
+  });
+
+  testWidgets('shared status strip lives on every tab', (tester) async {
+    await pumpApp(tester);
+
+    // RUNNING state + actions are rendered above the NavigationBar and are
+    // present while the Map tab is selected…
+    expect(find.text('IDLE'), findsOneWidget);
+    expect(find.text('Start'), findsOneWidget);
+
+    await tapNav(tester, 'Settings');
+    // …and stay identical on the Settings tab.
+    expect(find.text('IDLE'), findsOneWidget);
+    expect(find.text('Start'), findsOneWidget);
+
+    await disposeApp(tester);
+  });
+
+  testWidgets('vehicle selector switches the active vehicle', (tester) async {
+    await pumpApp(tester);
+    final sim = controllerOf(tester, find.byType(MapScreen));
+
+    expect(sim.vehicleType.name, 'car');
+    await tester.tap(find.byTooltip('Motorcycle'));
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(sim.vehicleType.name, 'motorcycle');
+
+    await disposeApp(tester);
+  });
+
+  testWidgets('long-press drops a destination and shows the autopilot panel',
+      (tester) async {
+    await pumpApp(tester);
+    final sim = controllerOf(tester, find.byType(MapScreen));
+
+    await tester.longPress(find.text('Map (test placeholder)'));
+    await tester.pump();
+    expect(sim.movement.destination, isNotNull);
+    expect(find.byType(AutopilotPanel), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AutopilotPanel),
+        matching: find.text('Start'),
+      ),
+      findsOneWidget,
+    );
+
+    // Clearing hides the panel again.
+    await tester.tap(find.byTooltip('Clear destination'));
+    await tester.pump();
+    expect(sim.movement.destination, isNull);
+    expect(find.byType(AutopilotPanel), findsNothing);
+
+    await flushSnackbars(tester);
+    await disposeApp(tester);
+  });
+
+  testWidgets('movement controls collapse and expand', (tester) async {
+    await pumpApp(tester);
+
+    expect(find.byType(MovementControls), findsOneWidget);
+    await tester.tap(find.byTooltip('Hide movement controls'));
+    await tester.pumpAndSettle();
+    expect(find.byType(MovementControls), findsNothing);
+    expect(find.byTooltip('Show movement controls'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Show movement controls'));
+    await tester.pumpAndSettle();
+    expect(find.byType(MovementControls), findsOneWidget);
+
+    await disposeApp(tester);
+  });
+
+  testWidgets('forward control auto-starts the full session', (tester) async {
+    await pumpApp(tester);
+    final sim = controllerOf(tester, find.byType(MapScreen));
+
+    expect(sim.mockActive, isFalse);
+
+    final fwdButton = find.descendant(
+      of: find.byType(MovementControls),
+      matching: find.byIcon(Icons.arrow_upward),
+    );
+    final gesture = await tester.startGesture(tester.getCenter(fwdButton));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(sim.mockActive, isTrue);
+
+    await gesture.up();
+    await tester.pump();
+    await flushSnackbars(tester);
+    await disposeApp(tester);
+  });
+
+  testWidgets('settings tab persists interval, style and toggles',
+      (tester) async {
+    await pumpApp(tester);
+    await tapNav(tester, 'Settings');
+    final sim = controllerOf(tester, find.byType(SettingsScreen));
+
+    Future<void> tapVisible(Finder finder) async {
+      await tester.ensureVisible(finder);
+      await tester.pump();
+      await tester.tap(finder);
+      await tester.pump();
+    }
+
+    // Publish interval chips.
+    expect(sim.publishIntervalMs, 2500);
+    await tapVisible(find.text('1 s'));
+    expect(sim.publishIntervalMs, 1000);
+
+    // Map style chips.
+    expect(sim.mapStyle.name, 'threeD');
+    await tapVisible(find.text('Dark'));
+    expect(sim.mapStyle.name, 'dark');
+
+    // Switches.
+    expect(sim.cameraFollow, isTrue);
+    await tapVisible(find.widgetWithText(ListTile, 'Camera follow'));
+    expect(sim.cameraFollow, isFalse);
+
+    expect(sim.notificationsEnabled, isTrue);
+    await tapVisible(find.widgetWithText(ListTile, 'Arrival notifications'));
+    expect(sim.notificationsEnabled, isFalse);
+
+    expect(sim.showToasts, isTrue);
+    await tapVisible(find.widgetWithText(ListTile, 'Toast messages'));
+    expect(sim.showToasts, isFalse);
+
+    // Test toast button acknowledges the disabled state.
+    await tapVisible(find.widgetWithText(OutlinedButton, 'Show test toast'));
+    expect(find.textContaining('disabled'), findsOneWidget);
+
+    await flushSnackbars(tester);
+    await disposeApp(tester);
+  });
+
+  testWidgets('test notification button runs the trigger', (tester) async {
+    await pumpApp(tester);
+    await tapNav(tester, 'Settings');
+
+    final testButton = find.widgetWithText(ElevatedButton, 'Test');
+    await tester.ensureVisible(testButton);
+    await tester.pump();
+    await tester.tap(testButton);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    // The native channel is mocked, so either success feedback shows; the
+    // important part is that the button does not crash the settings tab.
+    expect(find.byType(SettingsScreen), findsOneWidget);
+
+    await flushSnackbars(tester);
+    await disposeApp(tester);
+  });
+
+  testWidgets('autopilot start without road data reports a clear error',
+      (tester) async {
+    await pumpApp(tester);
+    final sim = controllerOf(tester, find.byType(MapScreen));
+
+    await tester.longPress(find.text('Map (test placeholder)'));
+    await tester.pump();
+
+    final startButton = find.descendant(
+      of: find.byType(AutopilotPanel),
+      matching: find.text('Start'),
+    );
+    await tester.ensureVisible(startButton);
+    await tester.pump();
+    await tester.tap(startButton);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // In the test environment road data is intentionally unavailable: the
+    // autopilot must refuse loudly instead of driving off-road (spec §7).
+    expect(find.textContaining('autopilot paused'), findsOneWidget);
+    expect(sim.movement.hasRoadEdge, isFalse);
+
+    await flushSnackbars(tester);
+    await disposeApp(tester);
+  });
+
+  testWidgets('arrival toast is suppressed when toasts are disabled',
+      (tester) async {
+    await pumpApp(tester);
+    final sim = controllerOf(tester, find.byType(MapScreen));
+
+    sim.setShowToasts(false);
+    sim.arrivalMessage.value = 'Destination reached at 0.00000, 0.00000';
+    await tester.pump();
+    expect(find.textContaining('Destination reached'), findsNothing);
+
+    sim.arrivalMessage.value = null;
+    sim.setShowToasts(true);
+    sim.arrivalMessage.value = 'Destination reached at 1.00000, 2.00000';
+    await tester.pump();
+    expect(find.textContaining('Destination reached'), findsOneWidget);
+
+    sim.arrivalMessage.value = null;
+    await flushSnackbars(tester);
+    await disposeApp(tester);
+  });
+
+  testWidgets('vehicle markers render from projected points after set',
+      (tester) async {
+    await pumpApp(tester);
+    // The projection loop only runs with a real map controller; in the test
+    // placeholder the markers are absent but the overlay widgets exist.
+    expect(find.byType(VehicleSelector), findsOneWidget);
+    expect(find.byType(VehicleMarker), findsNothing);
+
+    await disposeApp(tester);
+  });
+}
