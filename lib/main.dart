@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
-import 'screens/location_screen.dart';
+import 'controllers/simulation_controller.dart';
+import 'screens/home_shell.dart';
 
 void main() {
   runApp(const MyApp());
@@ -11,14 +13,21 @@ class MyApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Mock Location Tester',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
-        useMaterial3: true,
+    // The provider lives inside MyApp (not above it) so the app can be
+    // pumped directly in widget tests without extra wiring. Settings load is
+    // best effort: the controller keeps its defaults when preferences are
+    // unavailable (e.g. in tests).
+    return ChangeNotifierProvider<SimulationController>(
+      create: (_) => SimulationController()..loadSettings(),
+      child: MaterialApp(
+        title: 'Mock Location Tester',
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(
+          colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
+          useMaterial3: true,
+        ),
+        home: const HomeShell(),
       ),
-      home: const LocationScreen(),
     );
   }
 }

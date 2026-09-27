@@ -1,6 +1,8 @@
 package com.example.mock_location_app
 
 import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
@@ -15,6 +17,7 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -23,7 +26,19 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL_NAME = "com.example.location_override/location"
         private const val LOCATION_TIMEOUT_MS = 10_000L
+        private const val ARRIVAL_CHANNEL_ID = "arrival_channel"
+        private const val ARRIVAL_NOTIFICATION_ID = 2001
     }
+
+    /** A fully populated fix from Dart (spec §9). */
+    private data class MockFix(
+        val latitude: Double,
+        val longitude: Double,
+        val speedMetersPerSecond: Float,
+        val bearingDegrees: Float,
+        val altitudeMeters: Double,
+        val accuracyMeters: Float
+    )
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val locationRequestInFlight = AtomicBoolean(false)
@@ -40,14 +55,16 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "getCurrentLocation" -> getCurrentLocation(result)
                     "startMockLocation" -> {
-                        val coords = readCoordinates(call.arguments, result) ?: return@setMethodCallHandler
-                        startMockLocation(coords.first, coords.second, result)
+                        val fix = readFix(call.arguments, result) ?: return@setMethodCallHandler
+                        startMockLocation(fix, result)
                     }
                     "updateMockLocation" -> {
-                        val coords = readCoordinates(call.arguments, result) ?: return@setMethodCallHandler
-                        updateMockLocation(coords.first, coords.second, result)
+                        val fix = readFix(call.arguments, result) ?: return@setMethodCallHandler
+                        updateMockLocation(fix, result)
                     }
                     "stopMockLocation" -> stopMockLocation(result)
+                    "setLocationUpdateInterval" -> setLocationUpdateInterval(call, result)
+                    "showArrivalNotification" -> showArrivalNotification(call, result)
                     "getMockLocationStatus" ->
                         result.success(MockLocationManager.getInstance(this).isRunning)
                     "isMockLocationAppSelected" ->
@@ -65,7 +82,7 @@ class MainActivity : FlutterActivity() {
 
     // ------------------------------------------------------------- mock control
 
-    private fun startMockLocation(latitude: Double, longitude: Double, result: MethodChannel.Result) {
+    private fun startMockLocation(fix: MockFix, result: MethodChannel.Result) {
         if (!hasLocationPermission()) {
             result.error(
                 "PERMISSION_DENIED",
@@ -87,7 +104,13 @@ class MainActivity : FlutterActivity() {
 
         val manager = MockLocationManager.getInstance(this)
         try {
-            manager.start(latitude, longitude)
+            manager.start(
+                fix.latitude,
+                fix.longitude,
+                fix.speedMetersPerSecond,
+                fix.bearingDegrees,
+                fix.altitudeMeters
+            )
         } catch (e: SecurityException) {
             result.error(
                 "MOCK_APP_NOT_SELECTED",
@@ -102,7 +125,7 @@ class MainActivity : FlutterActivity() {
         }
 
         try {
-            MockLocationService.start(this, latitude, longitude)
+            MockLocationService.start(this, fix.latitude, fix.longitude)
         } catch (e: Exception) {
             manager.stop()
             result.error(
@@ -116,17 +139,23 @@ class MainActivity : FlutterActivity() {
         result.success(true)
     }
 
-    private fun updateMockLocation(latitude: Double, longitude: Double, result: MethodChannel.Result) {
+    private fun updateMockLocation(fix: MockFix, result: MethodChannel.Result) {
         val manager = MockLocationManager.getInstance(this)
         if (!manager.isRunning) {
             // Service died or was never started: fall back to a full start.
-            startMockLocation(latitude, longitude, result)
+            startMockLocation(fix, result)
             return
         }
 
         try {
-            manager.update(latitude, longitude)
-            MockLocationService.start(this, latitude, longitude)
+            manager.update(
+                fix.latitude,
+                fix.longitude,
+                fix.speedMetersPerSecond,
+                fix.bearingDegrees,
+                fix.altitudeMeters
+            )
+            MockLocationService.start(this, fix.latitude, fix.longitude)
         } catch (e: SecurityException) {
             result.error("MOCK_APP_NOT_SELECTED", e.message ?: "Mock location denied", null)
             return
@@ -152,6 +181,64 @@ class MainActivity : FlutterActivity() {
             result.success(true)
         } catch (e: Exception) {
             result.error("SERVICE_ERROR", e.message ?: "Unable to stop mock location", null)
+        }
+    }
+
+    /** Live publish interval change (spec §10): no session restart. */
+    private fun setLocationUpdateInterval(call: MethodCall, result: MethodChannel.Result) {
+        val milliseconds = (call.argument<Number>("milliseconds"))?.toLong()
+        if (milliseconds == null) {
+            result.error("INVALID_ARGUMENT", "milliseconds is required", null)
+            return
+        }
+        try {
+            MockLocationManager.getInstance(this).setInterval(milliseconds)
+            result.success(true)
+        } catch (e: Exception) {
+            result.error("SERVICE_ERROR", e.message ?: "Unable to set interval", null)
+        }
+    }
+
+    /** Local notification for autopilot arrival (spec §12). */
+    private fun showArrivalNotification(call: MethodCall, result: MethodChannel.Result) {
+        val title = call.argument<String>("title") ?: "Destination reached"
+        val body = call.argument<String>("body") ?: ""
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                result.error(
+                    "PERMISSION_DENIED",
+                    "POST_NOTIFICATIONS permission is not granted",
+                    null
+                )
+                return
+            }
+
+            val notificationManager = getSystemService(NotificationManager::class.java)
+            val channel = NotificationChannel(
+                ARRIVAL_CHANNEL_ID,
+                "Destination arrival",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Shown when the autopilot reaches its destination"
+            }
+            notificationManager.createNotificationChannel(channel)
+
+            val notification = android.app.Notification.Builder(this, ARRIVAL_CHANNEL_ID)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setSmallIcon(android.R.drawable.ic_menu_directions)
+                .setAutoCancel(true)
+                .build()
+            notificationManager.notify(ARRIVAL_NOTIFICATION_ID, notification)
+            result.success(true)
+        } catch (e: Exception) {
+            result.error("SERVICE_ERROR", e.message ?: "Unable to show notification", null)
         }
     }
 
@@ -334,10 +421,10 @@ class MainActivity : FlutterActivity() {
 
     // ------------------------------------------------------------------ helpers
 
-    private fun readCoordinates(
+    private fun readFix(
         arguments: Any?,
         result: MethodChannel.Result
-    ): Pair<Double, Double>? {
+    ): MockFix? {
         @Suppress("UNCHECKED_CAST")
         val args = arguments as? Map<String, Any?>
         val latitude = (args?.get("latitude") as? Number)?.toDouble()
@@ -358,7 +445,15 @@ class MainActivity : FlutterActivity() {
             )
             return null
         }
-        return latitude to longitude
+
+        // Optional fields (spec §9); missing values fall back to standstill.
+        val speed = ((args["speed"] as? Number)?.toFloat() ?: 0f).coerceAtLeast(0f)
+        val bearingRaw = (args["bearing"] as? Number)?.toFloat() ?: 0f
+        val bearing = if (bearingRaw.isNaN()) 0f else ((bearingRaw % 360f) + 360f) % 360f
+        val altitude = (args["altitude"] as? Number)?.toDouble() ?: 0.0
+        val accuracy = ((args["accuracy"] as? Number)?.toFloat() ?: 3f).coerceAtLeast(0f)
+
+        return MockFix(latitude, longitude, speed, bearing, altitude, accuracy)
     }
 
     private fun hasLocationPermission(): Boolean {

@@ -1,0 +1,425 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../config/simulation_constants.dart';
+import '../models/simulation_state.dart';
+import '../models/simulated_location.dart';
+import '../models/vehicle_config.dart';
+import '../models/vehicle_type.dart';
+import '../services/location_service.dart';
+import '../services/map_service.dart';
+import '../services/permission_service.dart';
+import '../services/simulation_service.dart';
+
+/// Outcome of a start/update/stop request, mapped onto Tab 1's existing
+/// message strings so the original UI stays untouched (spec §14).
+class OperationResult {
+  const OperationResult({
+    required this.success,
+    this.errorCode,
+    this.message,
+    this.startedSession = false,
+    this.mockAppSelected,
+  });
+
+  final bool success;
+  final String? errorCode;
+  final String? message;
+  final bool startedSession;
+  final bool? mockAppSelected;
+}
+
+/// Single source of truth for the shared simulation (spec §8).
+///
+/// Both tabs talk to this controller:
+///  - Tab 1 keeps its original manual flow via [setManualLocation]/[stop];
+///  - Tab 2 drives the movement engine, interval, style and camera settings.
+///
+/// High-frequency position updates go through [fix] (a ValueNotifier) so the
+/// map can rebuild per frame without re-running the low-frequency status
+/// listeners on the ChangeNotifier itself.
+class SimulationController extends ChangeNotifier {
+  SimulationController() {
+    _publish.start(fixProvider: () => _current);
+  }
+
+  final SimulationService _publish = SimulationService();
+
+  SimulationState _state = SimulationState.idle;
+  SimulatedLocation _current = SimulatedLocation(
+    latitude: 0,
+    longitude: 0,
+    speedMps: 0,
+    bearing: 0,
+    vehicleType: VehicleType.car,
+  );
+
+  /// Device's real (non-mock) fix, used to center the map before a simulation
+  /// exists (spec §3).
+  SimulatedLocation? _realDeviceLocation;
+
+  VehicleType _vehicleType = VehicleType.car;
+  double _speedKmh = SimulationConstants.defaultSpeedKmh[VehicleType.car]!;
+  int _intervalMs = SimulationConstants.defaultPublishIntervalMs;
+  bool _cameraFollow = true;
+  MapStyle _mapStyle = MapService.defaultStyle;
+  bool _mockActive = false;
+  bool _settingsLoaded = false;
+
+  // ------------------------------------------------------------------ getters
+
+  SimulationState get state => _state;
+  SimulatedLocation get current => _current;
+  SimulatedLocation? get realDeviceLocation => _realDeviceLocation;
+  VehicleType get vehicleType => _vehicleType;
+  double get speedKmh => _speedKmh;
+  int get publishIntervalMs => _intervalMs;
+  bool get cameraFollow => _cameraFollow;
+  MapStyle get mapStyle => _mapStyle;
+  bool get mockActive => _mockActive;
+  bool get settingsLoaded => _settingsLoaded;
+  SimulationService get publisher => _publish;
+
+  /// High-frequency fix stream for the map marker.
+  final ValueNotifier<SimulatedLocation> fix = ValueNotifier(SimulatedLocation(
+    latitude: 0,
+    longitude: 0,
+    speedMps: 0,
+    bearing: 0,
+  ));
+
+  VehicleConfig get _config => VehicleConfig.of(_vehicleType);
+
+  double get minSpeedKmh => _config.minSpeedKmh;
+  double get maxSpeedKmh => _config.maxSpeedKmh;
+
+  bool get engineShouldRun =>
+      _state == SimulationState.running && _mockActive;
+
+  // ------------------------------------------------------------- persistence
+
+  Future<void> loadSettings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _intervalMs = SimulationConstants.clampPublishInterval(
+        prefs.getInt('publishIntervalMs') ??
+            SimulationConstants.defaultPublishIntervalMs,
+      );
+      final styleIndex = prefs.getInt('mapStyle') ?? 0;
+      if (styleIndex >= 0 && styleIndex < MapStyle.values.length) {
+        _mapStyle = MapStyle.values[styleIndex];
+      }
+      _cameraFollow = prefs.getBool('cameraFollow') ?? true;
+      final vehicleName = prefs.getString('vehicleType');
+      if (vehicleName != null) {
+        for (final type in VehicleType.values) {
+          if (type.name == vehicleName) _vehicleType = type;
+        }
+      }
+      _speedKmh = clampSpeed(
+        prefs.getDouble('speedKmh') ?? _config.defaultSpeedKmh,
+      );
+      _settingsLoaded = true;
+      notifyListeners();
+    } catch (_) {
+      // Preferences unavailable (e.g. widget tests): keep the defaults.
+      _settingsLoaded = true;
+    }
+  }
+
+  Future<void> _saveInt(String key, int value) async {
+    try {
+      await (await SharedPreferences.getInstance()).setInt(key, value);
+    } catch (_) {}
+  }
+
+  Future<void> _saveBool(String key, bool value) async {
+    try {
+      await (await SharedPreferences.getInstance()).setBool(key, value);
+    } catch (_) {}
+  }
+
+  Future<void> _saveDouble(String key, double value) async {
+    try {
+      await (await SharedPreferences.getInstance()).setDouble(key, value);
+    } catch (_) {}
+  }
+
+  Future<void> _saveString(String key, String value) async {
+    try {
+      await (await SharedPreferences.getInstance()).setString(key, value);
+    } catch (_) {}
+  }
+
+  // ------------------------------------------------------------- start/stop
+
+  /// Tab 1's primary action: permission + mock-app checks, then start or
+  /// update the native session (spec §11 sequence).
+  Future<OperationResult> setManualLocation(
+    double latitude,
+    double longitude,
+  ) async {
+    if (_state == SimulationState.starting ||
+        _state == SimulationState.stopping) {
+      return const OperationResult(
+        success: false,
+        errorCode: 'BUSY',
+        message: 'The simulation is busy, try again in a moment.',
+      );
+    }
+
+    final wasIdle = !_mockActive;
+    if (wasIdle) _setState(SimulationState.starting);
+
+    try {
+      if (!await PermissionService.requestLocationPermission()) {
+        if (wasIdle) _setState(SimulationState.idle);
+        return OperationResult(
+          success: false,
+          errorCode: 'PERMISSION_DENIED',
+          message:
+              'Location permission is required. Enable it in system settings '
+              '(Apps -> Mock Location Tester -> Permissions -> Location).',
+        );
+      }
+      await PermissionService.requestNotificationPermission();
+
+      final selected = await LocationService.isMockLocationAppSelected();
+      if (!selected) {
+        if (wasIdle) _setState(SimulationState.idle);
+        return OperationResult(
+          success: false,
+          errorCode: 'MOCK_APP_NOT_SELECTED',
+          message: 'This app is not selected as the mock location app.\n\n'
+              'Go to: Developer Options -> Select mock location app -> '
+              'select "Mock Location Tester", then press Change Location '
+              'again.',
+          mockAppSelected: false,
+        );
+      }
+
+      final running = await LocationService.getMockLocationStatus();
+      final fix = SimulatedLocation(
+        latitude: latitude,
+        longitude: longitude,
+        speedMps: 0,
+        bearing: 0,
+        vehicleType: _vehicleType,
+        isActive: true,
+      );
+
+      if (running) {
+        await LocationService.pushMockLocation(fix);
+      } else {
+        await LocationService.startMockLocationAt(fix);
+      }
+
+      _current = fix;
+      _mockActive = true;
+      _emitFix();
+      _publish.start(fixProvider: () => _current, intervalMs: _intervalMs);
+      _setState(SimulationState.running);
+      return OperationResult(
+        success: true,
+        startedSession: !running,
+        mockAppSelected: true,
+      );
+    } on PlatformException catch (e) {
+      if (wasIdle) _setState(SimulationState.idle);
+      if (e.code == 'MOCK_APP_NOT_SELECTED') _mockActive = false;
+      return OperationResult(
+        success: false,
+        errorCode: e.code,
+        message: e.message,
+        mockAppSelected: e.code != 'MOCK_APP_NOT_SELECTED',
+      );
+    } catch (e) {
+      if (wasIdle) _setState(SimulationState.idle);
+      return OperationResult(
+        success: false,
+        errorCode: 'UNEXPECTED',
+        message: 'Unexpected error: $e',
+      );
+    }
+  }
+
+  /// Starts the native session at the current simulated position if it is
+  /// not running yet (Tab 2 controls auto-start, spec §11).
+  Future<OperationResult> ensureSession() async {
+    if (_mockActive && _state == SimulationState.running) {
+      return const OperationResult(success: true);
+    }
+    if (_state == SimulationState.paused) {
+      return resume();
+    }
+
+    var origin = _current;
+    if (origin.latitude == 0 && origin.longitude == 0) {
+      final device = _realDeviceLocation;
+      origin = device ??
+          SimulatedLocation(
+            latitude: MapService.defaultTarget.latitude,
+            longitude: MapService.defaultTarget.longitude,
+            speedMps: 0,
+            bearing: 0,
+            vehicleType: _vehicleType,
+          );
+    }
+    final result = await setManualLocation(origin.latitude, origin.longitude);
+    return result;
+  }
+
+  /// Movement pause: the native session stays alive and keeps republishing
+  /// the last fix (spec §11), only the engine stops advancing.
+  OperationResult pause() {
+    if (_state != SimulationState.running) {
+      return const OperationResult(
+        success: false,
+        errorCode: 'INVALID_STATE',
+        message: 'Nothing is running.',
+      );
+    }
+    _setState(SimulationState.paused);
+    return const OperationResult(success: true);
+  }
+
+  OperationResult resume() {
+    if (_state != SimulationState.paused) {
+      return const OperationResult(
+        success: false,
+        errorCode: 'INVALID_STATE',
+        message: 'The simulation is not paused.',
+      );
+    }
+    _setState(SimulationState.running);
+    return const OperationResult(success: true);
+  }
+
+  /// Full stop: engine (via state), publish loop, native session (spec §11).
+  Future<OperationResult> stop() async {
+    if (_state == SimulationState.stopping) {
+      return const OperationResult(success: false, errorCode: 'BUSY');
+    }
+    final wasActive = _mockActive || _state != SimulationState.idle;
+    if (wasActive) _setState(SimulationState.stopping);
+
+    _publish.stop();
+    try {
+      await LocationService.stopMockLocation();
+      _mockActive = false;
+      _current = _current.copyWith(speedMps: 0, isActive: false);
+      _emitFix();
+      _setState(SimulationState.idle);
+      return const OperationResult(success: true);
+    } on PlatformException catch (e) {
+      _setState(_mockActive ? SimulationState.running : SimulationState.idle);
+      return OperationResult(
+        success: false,
+        errorCode: e.code,
+        message: e.message ?? 'Unable to stop mock location',
+      );
+    } catch (e) {
+      _setState(_mockActive ? SimulationState.running : SimulationState.idle);
+      return OperationResult(
+        success: false,
+        errorCode: 'UNEXPECTED',
+        message: 'Unexpected error: $e',
+      );
+    }
+  }
+
+  // ------------------------------------------------------------ engine fixes
+
+  /// Called by the movement engine (Tab 2) whenever the vehicle advances.
+  /// Updates the high-frequency fix stream without spamming status listeners.
+  void applyMovementFix(SimulatedLocation next) {
+    _current = next.copyWith(isActive: _mockActive);
+    _emitFix();
+  }
+
+  /// Records the device's real location (Tab 1 poll) as the map fallback
+  /// center (spec §3).
+  void setRealDeviceLocation(double latitude, double longitude) {
+    final existing = _realDeviceLocation;
+    if (existing != null &&
+        existing.latitude == latitude &&
+        existing.longitude == longitude) {
+      return;
+    }
+    _realDeviceLocation = SimulatedLocation(
+      latitude: latitude,
+      longitude: longitude,
+      speedMps: 0,
+      bearing: 0,
+    );
+  }
+
+  // ---------------------------------------------------------------- settings
+
+  void setPublishInterval(int ms) {
+    final clamped = SimulationConstants.clampPublishInterval(ms);
+    if (clamped == _intervalMs) return;
+    _intervalMs = clamped;
+    _publish.applyInterval(clamped);
+    _saveInt('publishIntervalMs', clamped);
+    notifyListeners();
+  }
+
+  void setVehicleType(VehicleType type) {
+    if (type == _vehicleType) return;
+    _vehicleType = type;
+    _speedKmh = clampSpeed(_config.defaultSpeedKmh);
+    _current = _current.copyWith(
+      vehicleType: type,
+      speedMps: _state == SimulationState.running ? _speedKmh / 3.6 : 0,
+    );
+    _emitFix();
+    _saveString('vehicleType', type.name);
+    _saveDouble('speedKmh', _speedKmh);
+    notifyListeners();
+  }
+
+  double clampSpeed(double kmh) => kmh.clamp(_config.minSpeedKmh, _config.maxSpeedKmh);
+
+  void setSpeedKmh(double kmh) {
+    final clamped = clampSpeed(kmh);
+    if (clamped == _speedKmh) return;
+    _speedKmh = clamped;
+    _saveDouble('speedKmh', clamped);
+    notifyListeners();
+  }
+
+  void setMapStyle(MapStyle style) {
+    if (style == _mapStyle) return;
+    _mapStyle = style;
+    _saveInt('mapStyle', style.index);
+    notifyListeners();
+  }
+
+  void setCameraFollow(bool follow) {
+    if (follow == _cameraFollow) return;
+    _cameraFollow = follow;
+    _saveBool('cameraFollow', follow);
+    notifyListeners();
+  }
+
+  // ----------------------------------------------------------------- helpers
+
+  void _setState(SimulationState next) {
+    if (next == _state) return;
+    _state = next;
+    notifyListeners();
+  }
+
+  void _emitFix() {
+    fix.value = _current;
+  }
+
+  @override
+  void dispose() {
+    _publish.stop();
+    fix.dispose();
+    super.dispose();
+  }
+}

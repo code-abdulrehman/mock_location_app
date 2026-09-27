@@ -1,5 +1,7 @@
 import 'package:flutter/services.dart';
 
+import '../models/simulated_location.dart';
+
 /// Thin wrapper over the native Android MethodChannel.
 ///
 /// Channel: com.example.location_override/location
@@ -34,6 +36,46 @@ class LocationService {
 
   static Future<void> stopMockLocation() async {
     await _channel.invokeMethod('stopMockLocation');
+  }
+
+  /// Starts the session with a fully populated simulated fix (speed, bearing,
+  /// altitude; spec §9). Extra fields are ignored by older native builds.
+  static Future<void> startMockLocationAt(SimulatedLocation fix) async {
+    await _channel.invokeMethod('startMockLocation', fix.toChannelArguments());
+  }
+
+  /// Publishes the next simulated fix on an already running session.
+  static Future<void> pushMockLocation(SimulatedLocation fix) async {
+    await _channel.invokeMethod('updateMockLocation', fix.toChannelArguments());
+  }
+
+  /// Posts a local notification (used for autopilot arrival, spec §12).
+  static Future<void> showArrivalNotification(String title, String body) async {
+    try {
+      await _channel
+          .invokeMethod('showArrivalNotification', <String, dynamic>{
+        'title': title,
+        'body': body,
+      });
+    } on PlatformException {
+      // Notification is best effort; arrival already surfaced in the UI.
+    } on MissingPluginException {
+      // Test environment without a native side.
+    }
+  }
+
+  /// Live native publish interval (spec §10): clamped 500..10000 ms, applied
+  /// without restarting the session.
+  static Future<void> setLocationUpdateInterval(int milliseconds) async {
+    try {
+      await _channel.invokeMethod('setLocationUpdateInterval', <String, dynamic>{
+        'milliseconds': milliseconds,
+      });
+    } on PlatformException {
+      // Native falls back to its default interval.
+    } on MissingPluginException {
+      // Test environment without a native side.
+    }
   }
 
   static Future<bool> getMockLocationStatus() async {

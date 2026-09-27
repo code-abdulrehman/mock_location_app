@@ -2,7 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 
+import '../controllers/simulation_controller.dart';
 import '../services/location_service.dart';
 import '../services/permission_service.dart';
 
@@ -35,20 +37,31 @@ class _LocationScreenState extends State<LocationScreen> {
   String infoMsg = '';
 
   Timer? _pollTimer;
+  late final SimulationController _simulation;
 
   @override
   void initState() {
     super.initState();
+    _simulation = context.read<SimulationController>();
+    _simulation.addListener(_onSimulationChanged);
     _bootstrap();
     _pollTimer = Timer.periodic(_pollInterval, (_) => _pollStatus());
   }
 
   @override
   void dispose() {
+    _simulation.removeListener(_onSimulationChanged);
     _pollTimer?.cancel();
     _latController.dispose();
     _lngController.dispose();
     super.dispose();
+  }
+
+  /// Mirror of the shared simulation state: whatever Tab 2 starts must show
+  /// up here instantly (spec §8).
+  void _onSimulationChanged() {
+    if (!mounted) return;
+    setState(() => isMockActive = _simulation.mockActive);
   }
 
   // ---------------------------------------------------------------- lifecycle
@@ -79,6 +92,7 @@ class _LocationScreenState extends State<LocationScreen> {
       final lat = (data['latitude'] as num?)?.toDouble();
       final lng = (data['longitude'] as num?)?.toDouble();
       if (lat == null || lng == null) return;
+      _simulation.setRealDeviceLocation(lat, lng);
       setState(() {
         currentLat = lat;
         currentLng = lng;
@@ -139,63 +153,30 @@ class _LocationScreenState extends State<LocationScreen> {
     });
 
     try {
-      if (!await PermissionService.requestLocationPermission()) {
-        await _refreshPermissionText();
-        setState(() {
-          permissionText = 'DENIED';
-          errorMsg =
-              'Location permission is required. Enable it in system settings '
-              '(Apps -> Mock Location Tester -> Permissions -> Location).';
-        });
-        return;
-      }
-      await _refreshPermissionText();
-      await PermissionService.requestNotificationPermission();
-
-      final selected = await LocationService.isMockLocationAppSelected();
+      final result = await _simulation.setManualLocation(coords.$1, coords.$2);
       if (!mounted) return;
-      setState(() => mockAppSelected = selected);
-      if (!selected) {
-        setState(() =>
-            errorMsg = 'This app is not selected as the mock location app.\n\n'
-                'Go to: Developer Options -> Select mock location app -> '
-                'select "Mock Location Tester", then press Change Location '
-                'again.');
-        return;
-      }
-
-      if (isMockActive) {
-        await LocationService.updateMockLocation(coords.$1, coords.$2);
-        if (!mounted) return;
-        setState(() => infoMsg =
-            'Coordinates updated to ${coords.$1.toStringAsFixed(5)}, '
-            '${coords.$2.toStringAsFixed(5)}');
-      } else {
-        await LocationService.startMockLocation(coords.$1, coords.$2);
-        if (!mounted) return;
-        setState(() {
-          isMockActive = true;
-          infoMsg = 'Mock location started at ${coords.$1.toStringAsFixed(5)}, '
-              '${coords.$2.toStringAsFixed(5)}';
-        });
-      }
-    } on PlatformException catch (e) {
-      if (!mounted) return;
-      if (e.code == 'MOCK_APP_NOT_SELECTED') {
-        setState(() => mockAppSelected = false);
-      }
-      if (e.code == 'PERMISSION_DENIED') {
+      setState(() {
+        isMockActive = _simulation.mockActive;
+        if (result.mockAppSelected == false) mockAppSelected = false;
+        if (result.success) {
+          final pos =
+              '${coords.$1.toStringAsFixed(5)}, ${coords.$2.toStringAsFixed(5)}';
+          infoMsg = result.startedSession
+              ? 'Mock location started at $pos'
+              : 'Coordinates updated to $pos';
+        } else {
+          errorMsg = result.message ?? 'Unable to start mock location';
+        }
+      });
+      if (result.errorCode == 'PERMISSION_DENIED') {
         await _refreshPermissionText();
       }
-      setState(() => errorMsg = e.message ?? 'Unable to start mock location');
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => errorMsg = 'Unexpected error: $e');
     } finally {
       if (mounted) {
         setState(() => isLoading = false);
       }
       await _refreshMockStatus();
+      await _refreshMockAppSelected();
     }
   }
 
@@ -207,18 +188,16 @@ class _LocationScreenState extends State<LocationScreen> {
     });
 
     try {
-      await LocationService.stopMockLocation();
+      final result = await _simulation.stop();
       if (!mounted) return;
       setState(() {
-        isMockActive = false;
-        infoMsg = 'Mock location stopped. Normal location providers restored.';
+        isMockActive = _simulation.mockActive;
+        if (result.success) {
+          infoMsg = 'Mock location stopped. Normal location providers restored.';
+        } else {
+          errorMsg = result.message ?? 'Unable to stop mock location';
+        }
       });
-    } on PlatformException catch (e) {
-      if (!mounted) return;
-      setState(() => errorMsg = e.message ?? 'Unable to stop mock location');
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => errorMsg = 'Unexpected error: $e');
     } finally {
       if (mounted) {
         setState(() => isLoading = false);
