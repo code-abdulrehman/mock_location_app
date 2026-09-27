@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'package:permission_handler/permission_handler.dart';
+import 'package:flutter/services.dart';
+
 import '../services/location_service.dart';
 import '../services/permission_service.dart';
 
@@ -11,170 +14,241 @@ class LocationScreen extends StatefulWidget {
 }
 
 class _LocationScreenState extends State<LocationScreen> {
+  static const Duration _pollInterval = Duration(seconds: 3);
+
+  final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
+  final TextEditingController _latController =
+      TextEditingController(text: '24.8607');
+  final TextEditingController _lngController =
+      TextEditingController(text: '67.0011');
+
   double currentLat = 0.0;
   double currentLng = 0.0;
-  double inputLat = 24.8607;
-  double inputLng = 67.0011;
-  bool isMockActive = false;
-  String permissionStatusText = 'Unknown';
-  String mockStatusText = 'OFF';
-  bool isLoading = false;
-  String errorMsg = '';
+  bool hasLocationFix = false;
 
-  final latCtrl = TextEditingController(text: '24.8607');
-  final lngCtrl = TextEditingController(text: '67.0011');
+  String permissionText = 'CHECKING...';
+  bool mockAppSelected = false;
+  bool isMockActive = false;
+  bool isLoading = false;
+
+  String errorMsg = '';
+  String infoMsg = '';
+
+  Timer? _pollTimer;
 
   @override
   void initState() {
     super.initState();
-    _loadInitialState();
+    _bootstrap();
+    _pollTimer = Timer.periodic(_pollInterval, (_) => _pollStatus());
   }
 
-  Future<void> _loadInitialState() async {
-    await _updatePermissionText();
-    await _fetchCurrentLocation();
-    await _checkMockStatus();
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _latController.dispose();
+    _lngController.dispose();
+    super.dispose();
   }
 
-  Future<void> _updatePermissionText() async {
-    final granted = await PermissionService.hasLocationPermission();
-    setState(() {
-      permissionStatusText = granted ? 'GRANTED' : 'DENIED';
-    });
+  // ---------------------------------------------------------------- lifecycle
+
+  Future<void> _bootstrap() async {
+    await _refreshPermissionText();
+    await _refreshMockAppSelected();
+    await _refreshCurrentLocation();
+    await _refreshMockStatus();
   }
 
-  Future<void> _fetchCurrentLocation() async {
+  Future<void> _pollStatus() async {
+    await _refreshCurrentLocation();
+    await _refreshMockStatus();
+    await _refreshMockAppSelected();
+  }
+
+  Future<void> _refreshPermissionText() async {
+    final text = await PermissionService.describeLocationPermission();
+    if (!mounted) return;
+    setState(() => permissionText = text);
+  }
+
+  Future<void> _refreshCurrentLocation({bool reportErrors = false}) async {
     try {
       final data = await LocationService.getCurrentLocation();
-      final lat = (data['latitude'] as num?)?.toDouble() ?? 0.0;
-      final lngVal = (data['longitude'] as num?)?.toDouble() ?? 0.0;
+      if (!mounted) return;
+      final lat = (data['latitude'] as num?)?.toDouble();
+      final lng = (data['longitude'] as num?)?.toDouble();
+      if (lat == null || lng == null) return;
       setState(() {
         currentLat = lat;
-        currentLng = lngVal;
+        currentLng = lng;
+        hasLocationFix = true;
       });
-    } catch (e) {
-      setState(() {
-        currentLat = 0.0;
-        currentLng = 0.0;
-        errorMsg = 'Failed to fetch current location';
-      });
+    } on PlatformException catch (e) {
+      if (!mounted || !reportErrors || e.code == 'BUSY') return;
+      setState(() => errorMsg = e.message ?? 'Unable to read the location');
+    } catch (_) {
+      // Polling must never throw (e.g. missing plugin during tests).
     }
   }
 
-  Future<void> _checkMockStatus() async {
+  Future<void> _refreshMockStatus() async {
     try {
       final active = await LocationService.getMockLocationStatus();
-      setState(() {
-        isMockActive = active;
-        mockStatusText = active ? 'ON' : 'OFF';
-      });
-    } catch (e) {
-      setState(() {
-        isMockActive = false;
-        mockStatusText = 'OFF';
-      });
+      if (!mounted) return;
+      setState(() => isMockActive = active);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => isMockActive = false);
     }
   }
 
-  bool _checkInputs() {
-    final latStr = latCtrl.text.trim();
-    final lngStr = lngCtrl.text.trim();
-    if (latStr.isEmpty || lngStr.isEmpty) {
-      setState(() => errorMsg = 'Latitude and Longitude required');
-      return false;
+  Future<void> _refreshMockAppSelected() async {
+    try {
+      final selected = await LocationService.isMockLocationAppSelected();
+      if (!mounted) return;
+      setState(() => mockAppSelected = selected);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => mockAppSelected = false);
     }
-    final latVal = double.tryParse(latStr);
-    final lngVal = double.tryParse(lngStr);
-    if (latVal == null || lngVal == null) {
-      setState(() => errorMsg = 'Invalid number format');
-      return false;
-    }
-    if (latVal < -90 || latVal > 90) {
-      setState(() => errorMsg = 'Latitude must be between -90 and 90');
-      return false;
-    }
-    if (lngVal < -180 || lngVal > 180) {
-      setState(() => errorMsg = 'Longitude must be between -180 and 180');
-      return false;
+  }
+
+  // ----------------------------------------------------------------- actions
+
+  (double, double)? _validatedCoordinates() {
+    if (!(_formKey.currentState?.validate() ?? false)) {
+      setState(() => errorMsg = 'Fix the highlighted fields and try again.');
+      return null;
     }
     setState(() => errorMsg = '');
-    return true;
+    return (
+      double.parse(_latController.text.trim()),
+      double.parse(_lngController.text.trim()),
+    );
   }
 
-  Future<void> _startMock() async {
-    if (!_checkInputs()) return;
-    final granted = await PermissionService.requestLocationPermission();
-    if (!granted) {
-      setState(() {
-        errorMsg = 'Location permission required';
-        permissionStatusText = 'DENIED';
-      });
-      return;
-    }
-    setState(() => isLoading = true);
+  Future<void> _onPrimaryPressed() async {
+    final coords = _validatedCoordinates();
+    if (coords == null) return;
+
+    setState(() {
+      isLoading = true;
+      errorMsg = '';
+      infoMsg = '';
+    });
+
     try {
-      final latVal = double.parse(latController.text.trim());
-      final lngVal = double.parse(lngController.text.trim());
-      final ok = await LocationService.startMockLocation(latVal, lngVal);
-      if (ok) {
+      if (!await PermissionService.requestLocationPermission()) {
+        await _refreshPermissionText();
+        setState(() {
+          permissionText = 'DENIED';
+          errorMsg =
+              'Location permission is required. Enable it in system settings '
+              '(Apps -> Mock Location Tester -> Permissions -> Location).';
+        });
+        return;
+      }
+      await _refreshPermissionText();
+      await PermissionService.requestNotificationPermission();
+
+      final selected = await LocationService.isMockLocationAppSelected();
+      if (!mounted) return;
+      setState(() => mockAppSelected = selected);
+      if (!selected) {
+        setState(() =>
+            errorMsg = 'This app is not selected as the mock location app.\n\n'
+                'Go to: Developer Options -> Select mock location app -> '
+                'select "Mock Location Tester", then press Change Location '
+                'again.');
+        return;
+      }
+
+      if (isMockActive) {
+        await LocationService.updateMockLocation(coords.$1, coords.$2);
+        if (!mounted) return;
+        setState(() => infoMsg =
+            'Coordinates updated to ${coords.$1.toStringAsFixed(5)}, '
+            '${coords.$2.toStringAsFixed(5)}');
+      } else {
+        await LocationService.startMockLocation(coords.$1, coords.$2);
+        if (!mounted) return;
         setState(() {
           isMockActive = true;
-          mockStatusText = 'ON';
-          inputLat = latVal;
-          inputLng = lngVal;
-          errorMsg = '';
+          infoMsg = 'Mock location started at ${coords.$1.toStringAsFixed(5)}, '
+              '${coords.$2.toStringAsFixed(5)}';
         });
-      } else {
-        setState(() => errorMsg = 'Failed to start mock. Check Developer Options > Select mock location app');
       }
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      if (e.code == 'MOCK_APP_NOT_SELECTED') {
+        setState(() => mockAppSelected = false);
+      }
+      if (e.code == 'PERMISSION_DENIED') {
+        await _refreshPermissionText();
+      }
+      setState(() => errorMsg = e.message ?? 'Unable to start mock location');
     } catch (e) {
-      setState(() => errorMsg = 'Error: $e');
+      if (!mounted) return;
+      setState(() => errorMsg = 'Unexpected error: $e');
     } finally {
-      setState(() => isLoading = false);
+      if (mounted) {
+        setState(() => isLoading = false);
+      }
+      await _refreshMockStatus();
     }
   }
 
-  Future<void> _updateMock() async {
-    if (!_checkInputs()) return;
-    if (!isMockActive) {
-      await _startMock();
-      return;
-    }
-    setState(() => isLoading = true);
-    try {
-      final latVal = double.parse(latController.text.trim());
-      final lngVal = double.parse(lngController.text.trim());
-      final ok = await LocationService.updateMockLocation(latVal, lngVal);
-      if (ok) {
-        setState(() {
-          inputLat = latVal;
-          inputLng = lngVal;
-          errorMsg = '';
-        });
-      } else {
-        setState(() => errorMsg = 'Failed to update mock location');
-      }
-    } catch (e) {
-      setState(() => errorMsg = 'Error: $e');
-    } finally {
-      setState(() => isLoading = false);
-    }
-  }
+  Future<void> _onStopPressed() async {
+    setState(() {
+      isLoading = true;
+      errorMsg = '';
+      infoMsg = '';
+    });
 
-  Future<void> _stopMock() async {
-    setState(() => isLoading = true);
     try {
-      final ok = await LocationService.stopMockLocation();
+      await LocationService.stopMockLocation();
+      if (!mounted) return;
       setState(() {
-        isMockActive = !ok ? true : false;
-        mockStatusText = ok ? 'OFF' : 'ON';
+        isMockActive = false;
+        infoMsg = 'Mock location stopped. Normal location providers restored.';
       });
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      setState(() => errorMsg = e.message ?? 'Unable to stop mock location');
     } catch (e) {
-      setState(() => errorMsg = 'Stop error: $e');
+      if (!mounted) return;
+      setState(() => errorMsg = 'Unexpected error: $e');
     } finally {
-      setState(() => isLoading = false);
+      if (mounted) {
+        setState(() => isLoading = false);
+      }
+      await _refreshMockStatus();
     }
   }
+
+  Future<void> _onRefreshPressed() async {
+    await _refreshPermissionText();
+    await _refreshCurrentLocation(reportErrors: true);
+    await _refreshMockStatus();
+    await _refreshMockAppSelected();
+  }
+
+  Future<void> _openDeveloperSettings() async {
+    try {
+      final opened = await LocationService.openDeveloperSettings();
+      if (!mounted) return;
+      if (!opened) {
+        setState(() =>
+            errorMsg = 'Could not open Developer Options on this device.');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => errorMsg = 'Could not open Developer Options: $e');
+    }
+  }
+
+  // -------------------------------------------------------------------- build
 
   @override
   Widget build(BuildContext context) {
@@ -182,89 +256,177 @@ class _LocationScreenState extends State<LocationScreen> {
       appBar: AppBar(
         title: const Text('Mock Location Tester'),
         backgroundColor: Colors.deepPurple,
+        foregroundColor: Colors.white,
+        actions: [
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: isLoading ? null : _onRefreshPressed,
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
       ),
-      body: Padding(
-        padding: const EdgeInsets.all(16.0),
+      body: SafeArea(
         child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _sectionTitle('Current Device Location'),
-              _infoRow('Latitude', '$currentLat'),
-              _infoRow('Longitude', '$currentLng'),
-              _infoRow('Permission Status', permissionStatusText),
-              _infoRow('Mock Status', mockStatusText),
-              const SizedBox(height: 24),
-              _sectionTitle('Custom Location Inputs'),
-              TextField(
-                controller: latController,
-                decoration: const InputDecoration(
-                  labelText: 'Latitude',
-                  border: OutlineInputBorder(),
-                  helperText: 'Range: -90 to 90',
+              _card(
+                title: 'Current Device Location',
+                child: Column(
+                  children: [
+                    _infoRow(
+                      'Latitude',
+                      hasLocationFix ? currentLat.toStringAsFixed(6) : '--',
+                    ),
+                    _infoRow(
+                      'Longitude',
+                      hasLocationFix ? currentLng.toStringAsFixed(6) : '--',
+                    ),
+                    _infoRow('Permission Status', permissionText),
+                    _infoRow(
+                      'Mock Location App',
+                      mockAppSelected ? 'SELECTED' : 'NOT SELECTED',
+                    ),
+                    _infoRow('Mock Status', isMockActive ? 'ON' : 'OFF'),
+                  ],
                 ),
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
               ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: lngCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Longitude',
-                  border: OutlineInputBorder(),
-                  helperText: 'Range: -180 to 180',
-                ),
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              ),
-              const SizedBox(height: 24),
-              if (errorMsg.isNotEmpty)
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  color: Colors.red.shade50,
-                  child: Text(
-                    errorMsg,
-                    style: const TextStyle(color: Colors.red),
+              const SizedBox(height: 16),
+              _card(
+                title: 'Custom Location Inputs',
+                child: Form(
+                  key: _formKey,
+                  child: Column(
+                    children: [
+                      TextFormField(
+                        controller: _latController,
+                        keyboardType:
+                            const TextInputType.numberWithOptions(decimal: true, signed: true),
+                        decoration: const InputDecoration(
+                          labelText: 'Latitude',
+                          border: OutlineInputBorder(),
+                          helperText: 'Range: -90 to 90',
+                        ),
+                        validator: _validateLatitude,
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: _lngController,
+                        keyboardType:
+                            const TextInputType.numberWithOptions(decimal: true, signed: true),
+                        decoration: const InputDecoration(
+                          labelText: 'Longitude',
+                          border: OutlineInputBorder(),
+                          helperText: 'Range: -180 to 180',
+                        ),
+                        validator: _validateLongitude,
+                      ),
+                    ],
                   ),
                 ),
-              const SizedBox(height: 12),
+              ),
+              const SizedBox(height: 16),
+              if (errorMsg.isNotEmpty) _banner(errorMsg, Colors.red.shade50, Colors.red),
+              if (infoMsg.isNotEmpty)
+                _banner(infoMsg, Colors.green.shade50, Colors.green.shade800),
+              const SizedBox(height: 16),
               Row(
                 children: [
                   Expanded(
                     child: ElevatedButton(
-                      onPressed: isLoading ? null : (isMockActive ? _updateMock : _startMock),
+                      onPressed: isLoading ? null : _onPrimaryPressed,
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: isMockActive ? Colors.orange : Colors.deepPurple,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        backgroundColor:
+                            isMockActive ? Colors.orange : Colors.deepPurple,
+                        foregroundColor: Colors.white,
                       ),
                       child: isLoading
-                          ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                          : Text(isMockActive ? 'Update Mock Location' : 'Change Location'),
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : Text(
+                              isMockActive
+                                  ? 'Update Coordinates'
+                                  : 'Change Location',
+                            ),
                     ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: ElevatedButton(
-                      onPressed: isLoading || !isMockActive ? null : _stopMock,
+                      onPressed:
+                          isLoading || !isMockActive ? null : _onStopPressed,
                       style: ElevatedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 14),
                         backgroundColor: Colors.red,
+                        foregroundColor: Colors.white,
+                        disabledBackgroundColor: Colors.red.shade100,
                       ),
-                      child: const Text('Stop Mock Location'),
+                      child: const Text('Stop Mock'),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
-              Text(
-                'Mock Location: ${isMockActive ? "ON" : "OFF"}',
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  color: isMockActive ? Colors.green : Colors.grey,
-                  fontSize: 18,
+              const SizedBox(height: 16),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: isMockActive
+                      ? Colors.green.shade50
+                      : Colors.grey.shade200,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: isMockActive ? Colors.green : Colors.grey,
+                  ),
+                ),
+                child: Text(
+                  'Mock Location: ${isMockActive ? "ON" : "OFF"}',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 18,
+                    color: isMockActive ? Colors.green.shade800 : Colors.grey,
+                  ),
                 ),
               ),
+              if (!mockAppSelected) ...[
+                const SizedBox(height: 16),
+                _card(
+                  title: 'Mock Location App Not Selected',
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Android only allows a selected app to inject mock '
+                        'locations.\n\n'
+                        '1. Enable Developer Options (tap Build number 7 times '
+                        'in Settings -> About phone).\n'
+                        '2. Open Developer Options.\n'
+                        '3. Tap "Select mock location app".\n'
+                        '4. Select "Mock Location Tester".',
+                      ),
+                      const SizedBox(height: 12),
+                      ElevatedButton.icon(
+                        onPressed: isLoading ? null : _openDeveloperSettings,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.deepPurple,
+                          foregroundColor: Colors.white,
+                        ),
+                        icon: const Icon(Icons.settings),
+                        label: const Text('Open Developer Settings'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 8),
-              Text(
-                'Note: Go to Developer Options > Select mock location app > Select this app',
-                style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
-              ),
             ],
           ),
         ),
@@ -272,32 +434,86 @@ class _LocationScreenState extends State<LocationScreen> {
     );
   }
 
-  Widget _sectionTitle(String text) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 8.0, bottom: 8.0),
-      child: Text(
-        text,
-        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.deepPurple),
+  // ----------------------------------------------------------------- helpers
+
+  static String? _validateLatitude(String? value) {
+    final text = value?.trim() ?? '';
+    if (text.isEmpty) return 'Latitude is required';
+    final parsed = double.tryParse(text);
+    if (parsed == null) return 'Enter a valid number';
+    if (parsed < -90 || parsed > 90) return 'Must be between -90 and 90';
+    return null;
+  }
+
+  static String? _validateLongitude(String? value) {
+    final text = value?.trim() ?? '';
+    if (text.isEmpty) return 'Longitude is required';
+    final parsed = double.tryParse(text);
+    if (parsed == null) return 'Enter a valid number';
+    if (parsed < -180 || parsed > 180) return 'Must be between -180 and 180';
+    return null;
+  }
+
+  Widget _card({required String title, required Widget child}) {
+    return Card(
+      elevation: 1,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: const TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+                color: Colors.deepPurple,
+              ),
+            ),
+            const SizedBox(height: 12),
+            child,
+          ],
+        ),
       ),
     );
   }
 
   Widget _infoRow(String label, String value) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4.0),
+      padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(flex: 2, child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600))),
-          Expanded(flex: 3, child: Text(value, textAlign: TextAlign.end)),
+          Expanded(
+            flex: 2,
+            child: Text(
+              label,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+          Expanded(
+            flex: 3,
+            child: Text(value, textAlign: TextAlign.end),
+          ),
         ],
       ),
     );
   }
 
-  @override
-  void dispose() {
-    latCtrl.dispose();
-    lngCtrl.dispose();
-    super.dispose();
+  Widget _banner(String text, Color background, Color foreground) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: foreground.withValues(alpha: 0.4)),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(color: foreground),
+      ),
+    );
   }
 }
