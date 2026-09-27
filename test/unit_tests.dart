@@ -12,6 +12,7 @@ import 'package:mock_location_app/models/simulated_location.dart';
 import 'package:mock_location_app/models/vehicle_config.dart';
 import 'package:mock_location_app/models/vehicle_type.dart';
 import 'package:mock_location_app/services/camera_stamp_composer.dart';
+import 'package:mock_location_app/services/map_search_service.dart';
 import 'package:mock_location_app/services/road_matching_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -788,6 +789,35 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getDouble('lastLatitude'), 31.5);
       expect(prefs.getDouble('lastLongitude'), 74.25);
+    });
+  });
+
+  group('search bar coordinate input (user request)', () {
+    test('parses comma and space pairs, decimals and negatives', () {
+      // Tolerances: LatLng wraps longitude with a modulo, which introduces
+      // a one-ulp float error.
+      final karachi = MapSearchService.parseCoordinates('24.8607, 67.0011');
+      expect(karachi, isNotNull);
+      expect(karachi!.latitude, closeTo(24.8607, 1e-9));
+      expect(karachi.longitude, closeTo(67.0011, 1e-9));
+
+      final sydney = MapSearchService.parseCoordinates('-33.8688 151.2093');
+      expect(sydney, isNotNull);
+      expect(sydney!.latitude, closeTo(-33.8688, 1e-9));
+      expect(sydney.longitude, closeTo(151.2093, 1e-9));
+
+      final semicolon = MapSearchService.parseCoordinates('18.5273;73.8567');
+      expect(semicolon, isNotNull);
+      expect(semicolon!.latitude, closeTo(18.5273, 1e-9));
+      expect(semicolon.longitude, closeTo(73.8567, 1e-9));
+    });
+
+    test('rejects out-of-range pairs and place names', () {
+      expect(MapSearchService.parseCoordinates('91, 67'), isNull);
+      expect(MapSearchService.parseCoordinates('10, 181'), isNull);
+      expect(MapSearchService.parseCoordinates('Karachi, Pakistan'), isNull);
+      expect(MapSearchService.parseCoordinates(''), isNull);
+      expect(MapSearchService.parseCoordinates('24.8607'), isNull);
     });
   });
 }

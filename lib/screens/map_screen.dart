@@ -11,6 +11,7 @@ import '../config/simulation_constants.dart';
 import '../controllers/simulation_controller.dart';
 import '../models/simulated_location.dart';
 import '../models/vehicle_type.dart';
+import '../services/map_search_service.dart';
 import '../services/map_service.dart';
 import '../services/road_matching_service.dart';
 import '../widgets/autopilot_panel.dart';
@@ -53,6 +54,14 @@ class _MapScreenState extends State<MapScreen> {
 
   // One-shot "open centered on the location" flag (see _centerOnLocationOnce).
   bool _initialCentered = false;
+
+  // Google-Maps-style place search (top collapsible controls): name queries
+  // hit OSM Nominatim, "lat, long" input resolves locally; results show in
+  // a dropdown under the field.
+  final TextEditingController _searchCtrl = TextEditingController();
+  List<MapSearchResult> _searchResults = const [];
+  bool _searching = false;
+  String? _searchError;
 
   // Editable location pin (user request): tap the map to drop it, drag it
   // anywhere, and releasing the drag (or "Set here") makes that spot the
@@ -98,6 +107,7 @@ class _MapScreenState extends State<MapScreen> {
 
   @override
   void dispose() {
+    _searchCtrl.dispose();
     _sim.removeListener(_onControllerStateChanged);
     _sim.arrivalMessage.removeListener(_onArrival);
     _sim.fix.removeListener(_onFixChanged);
@@ -335,12 +345,17 @@ class _MapScreenState extends State<MapScreen> {
       _onDragStart(_dragPin, _pinPoint);
 
   void _onDragUpdate(DragUpdateDetails details) {
-    final base = _dragBase ??
+    // details.delta is only the step since the PREVIOUS event — accumulate
+    // it onto the current ghost position (using the drag-start base here
+    // made the pin twitch in place instead of following the finger, the
+    // "ek jagah drop ho jata hai, movable nahi hota" bug).
+    final current = _dragPoint ??
+        _dragBase ??
         (_dragTarget == _dragPin ? _pinPoint : _vehiclePoint);
-    if (base == null) return;
+    if (current == null) return;
     final next = math.Point<double>(
-      base.x + details.delta.dx,
-      base.y + details.delta.dy,
+      current.x + details.delta.dx,
+      current.y + details.delta.dy,
     );
     setState(() => _dragPoint = next);
   }
@@ -467,11 +482,206 @@ class _MapScreenState extends State<MapScreen> {
     }
   }
 
+  // ----------------------------------------------------------------- search
+
+  /// Runs the search bar query: "lat, long" resolves locally, name queries
+  /// hit OSM Nominatim and fill the dropdown (Google Maps style, up to 6
+  /// results — same-name places each get their own row).
+  Future<void> _runSearch() async {
+    final query = _searchCtrl.text.trim();
+    if (query.isEmpty) {
+      setState(() {
+        _searchResults = const [];
+        _searchError = null;
+      });
+      return;
+    }
+    setState(() {
+      _searching = true;
+      _searchError = null;
+    });
+    try {
+      final results = await MapSearchService.search(query);
+      if (!mounted) return;
+      setState(() {
+        _searchResults = results;
+        _searching = false;
+        _searchError = results.isEmpty ? 'No places found' : null;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _searchResults = const [];
+        _searching = false;
+        _searchError = 'Search failed — check connection';
+      });
+    }
+  }
+
+  /// Dropdown tap: drops the editable pin at the hit and flies the camera
+  /// there — the user fine-tunes by dragging, then confirms with "Set here".
+  Future<void> _selectSearchResult(MapSearchResult result) async {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _searchResults = const [];
+      _searchError = null;
+      _searchCtrl.text = result.title;
+      _pendingPin = result.latLng;
+    });
+    _scheduleProjection();
+    final map = _controller;
+    if (map == null) return;
+    try {
+      await map.moveCamera(
+        CameraUpdate.newCameraPosition(
+          CameraPosition(
+            target: result.latLng,
+            zoom: _lastCamera.zoom < 14 ? 16 : _lastCamera.zoom,
+            bearing: _lastCamera.bearing,
+            tilt: _lastCamera.tilt,
+          ),
+        ),
+      );
+    } catch (_) {
+      // Map may be disposing.
+    }
+  }
+
+  Widget _buildSearchBar() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Material(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          elevation: 4,
+          child: TextField(
+            controller: _searchCtrl,
+            textInputAction: TextInputAction.search,
+            onSubmitted: (_) => unawaited(_runSearch()),
+            onChanged: (_) => setState(() {}),
+            style: const TextStyle(fontSize: 14, color: Colors.black87),
+            decoration: InputDecoration(
+              isDense: true,
+              hintText: 'Search place or coordinates',
+              hintStyle: const TextStyle(fontSize: 13, color: Colors.black45),
+              prefixIcon: const Icon(
+                Icons.search,
+                size: 20,
+                color: Colors.black54,
+              ),
+              suffixIcon: _searchCtrl.text.isEmpty
+                  ? null
+                  : IconButton(
+                      icon: const Icon(
+                        Icons.close,
+                        size: 18,
+                        color: Colors.black54,
+                      ),
+                      tooltip: 'Clear search',
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        setState(() {
+                          _searchResults = const [];
+                          _searchError = null;
+                        });
+                      },
+                    ),
+              border: const OutlineInputBorder(
+                borderRadius: BorderRadius.all(Radius.circular(12)),
+                borderSide: BorderSide.none,
+              ),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 10,
+              ),
+            ),
+          ),
+        ),
+        if (_searching || _searchError != null || _searchResults.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Material(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              elevation: 6,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 220),
+                child: _searching
+                    ? const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: Center(
+                          child: SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        ),
+                      )
+                    : _searchError != null
+                        ? Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            child: Text(
+                              _searchError!,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: Colors.black54,
+                              ),
+                            ),
+                          )
+                        : ListView(
+                            shrinkWrap: true,
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            children: [
+                              for (final result in _searchResults)
+                                ListTile(
+                                  dense: true,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 0,
+                                  ),
+                                  leading: const Icon(
+                                    Icons.location_on_outlined,
+                                    size: 20,
+                                    color: Colors.redAccent,
+                                  ),
+                                  title: Text(
+                                    result.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    result.subtitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: Colors.black54,
+                                    ),
+                                  ),
+                                  onTap: () =>
+                                      unawaited(_selectSearchResult(result)),
+                                ),
+                            ],
+                          ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   /// Bottom bar for the pending location pin: drag the pin to adjust it,
   /// then confirm ("Set here") or cancel. Placed above the movement
   /// controls so it never covers them.
-  Widget _buildPinBar() {
-    return Padding(
+  Widget _buildPinBar() {    return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Material(
         color: Colors.black87,
@@ -548,7 +758,13 @@ class _MapScreenState extends State<MapScreen> {
       _confirmDestination(latLng);
       return;
     }
-    setState(() => _pendingPin = latLng);
+    // Autopilot hidden: a tap drops the editable location pin (spec addition).
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _pendingPin = latLng;
+      _searchResults = const [];
+      _searchError = null;
+    });
     _scheduleProjection();
   }
 
@@ -710,14 +926,14 @@ class _MapScreenState extends State<MapScreen> {
                       onCameraIdle: _scheduleProjection,
                       onMapClick: _onMapTapped,
                       onMapLongClick: _onMapLongClick,
-                      // Gesture tuning (user request: zoom/move felt far
-                      // too fast): double-tap zoom jumped levels and
-                      // rotate/tilt let a stray finger spin or pitch the
-                      // map mid-drag. Pinch-zoom and pan stay; their raw
-                      // speed is controlled by the OS (the plugin exposes
-                      // no rate API).
+                      // Gesture tuning: double-tap zoom jumped levels and
+                      // tilt let a stray finger pitch the map mid-drag, so
+                      // those stay off — but full 360° rotation is back on
+                      // (user request). Pinch-zoom and pan keep their raw
+                      // speed, controlled by the OS (the plugin exposes no
+                      // rate API).
                       doubleClickZoomEnabled: false,
-                      rotateGesturesEnabled: false,
+                      rotateGesturesEnabled: true,
                       tiltGesturesEnabled: false,
                       compassEnabled: false,
                     ),
@@ -735,16 +951,19 @@ class _MapScreenState extends State<MapScreen> {
                 onPanUpdate: _onDragUpdate,
                 onPanEnd: (_) => unawaited(_onDragEnd()),
                 onPanCancel: _onDragCancel,
-                child: Transform.scale(
-                  scale: _dragTarget == _dragVehicle && _dragPoint != null
-                      ? 1.15
-                      : 1.0,
-                  child: VehicleMarker(
-                    vehicle: sim.vehicleType,
-                    bearing: sim.current.bearing,
-                    active: sim.mockActive,
+                  child: Transform.scale(
+                    scale: _dragTarget == _dragVehicle && _dragPoint != null
+                        ? 1.15
+                        : 1.0,
+                    child: VehicleMarker(
+                      vehicle: sim.vehicleType,
+                      // Heading in SCREEN space: geo bearing minus the map's
+                      // own rotation keeps the icon pointing the true way
+                      // while the user spins the map (360° rotation on).
+                      bearing: sim.current.bearing - _lastCamera.bearing,
+                      active: sim.mockActive,
+                    ),
                   ),
-                ),
               ),
             ),
 
@@ -793,16 +1012,30 @@ class _MapScreenState extends State<MapScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                _RoundButton(
-                  icon: _topControlsVisible
-                      ? Icons.keyboard_arrow_up
-                      : Icons.keyboard_arrow_down,
-                  tooltip: _topControlsVisible
-                      ? 'Hide map controls'
-                      : 'Show map controls',
-                  onTap: () => setState(
-                    () => _topControlsVisible = !_topControlsVisible,
-                  ),
+                // Header row (user layout): [current location] [collapse],
+                // always visible and right-aligned.
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    _RoundButton(
+                      icon: Icons.my_location,
+                      tooltip: 'Recenter map',
+                      onTap: _recenter,
+                    ),
+                    const SizedBox(width: 8),
+                    _RoundButton(
+                      icon: _topControlsVisible
+                          ? Icons.keyboard_arrow_up
+                          : Icons.keyboard_arrow_down,
+                      tooltip: _topControlsVisible
+                          ? 'Hide map controls'
+                          : 'Show map controls',
+                      onTap: () => setState(
+                        () => _topControlsVisible = !_topControlsVisible,
+                      ),
+                    ),
+                  ],
                 ),
                 AnimatedSize(
                   duration: const Duration(milliseconds: 180),
@@ -811,22 +1044,22 @@ class _MapScreenState extends State<MapScreen> {
                   child: _topControlsVisible
                       ? Padding(
                           padding: const EdgeInsets.only(top: 8),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              const VehicleSelector(),
-                              const SizedBox(width: 8),
-                              const _FixPill(),
-                              const Spacer(),
-                              Column(
+                              // Row: [vehicle selector] [search bar fills].
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  _RoundButton(
-                                    icon: Icons.my_location,
-                                    tooltip: 'Recenter map',
-                                    onTap: _recenter,
-                                  ),
+                                  const VehicleSelector(),
+                                  const SizedBox(width: 8),
+                                  Expanded(child: _buildSearchBar()),
                                 ],
                               ),
+                              const SizedBox(height: 8),
+                              // Full-width location read-out (lat, long +
+                              // speed) — content unchanged, just stretched.
+                              const _FixPill(),
                             ],
                           ),
                         )
@@ -1236,8 +1469,10 @@ class _FixPill extends StatelessWidget {
               child: Padding(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                // Stretches to the full row width (user layout); content
+                // stays centered so it reads as one wide status strip.
                 child: Row(
-                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Text(
                       latLngText,

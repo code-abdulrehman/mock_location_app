@@ -197,7 +197,9 @@ void main() {
     await tester.tap(find.byTooltip('Hide map controls'));
     await tester.pumpAndSettle();
     expect(find.byType(VehicleSelector), findsNothing);
-    expect(find.byIcon(Icons.my_location), findsNothing);
+    // The current-location button lives in the always-visible header row
+    // (user-requested top layout) — only the content below collapses.
+    expect(find.byIcon(Icons.my_location), findsOneWidget);
 
     await tester.tap(find.byTooltip('Show map controls'));
     await tester.pumpAndSettle();
@@ -509,6 +511,38 @@ void main() {
       find.text('Position set here — start the session to inject it'),
       findsOneWidget,
     );
+
+    await flushSnackbars(tester);
+    await disposeApp(tester);
+  });
+
+  testWidgets('search bar drops an editable pin from coordinates',
+      (tester) async {
+    await pumpApp(tester);
+
+    // Google-Maps-style search lives in the top collapsible controls.
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is TextField &&
+            widget.decoration?.hintText == 'Search place or coordinates',
+      ),
+      findsOneWidget,
+    );
+
+    // Coordinate input resolves locally (no network) into a dropdown hit.
+    await tester.enterText(find.byType(TextField), '31.5204, 74.3587');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('Coordinates'), findsOneWidget);
+
+    // Selecting the hit drops the editable pin (same flow as a map tap).
+    await tester.tap(find.text('Coordinates'));
+    await tester.pump();
+    expect(find.text('Coordinates'), findsNothing);
+    expect(find.text('Pin dropped — drag it or set here'), findsOneWidget);
+    expect(find.text('31.5204, 74.3587'), findsOneWidget);
 
     await flushSnackbars(tester);
     await disposeApp(tester);
