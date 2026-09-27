@@ -15,27 +15,63 @@ import '../services/permission_service.dart';
 /// permission management, notification trigger + toggle and UI toast
 /// controls — the same card layout as the Override tab for a consistent UI.
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
+  const SettingsScreen({super.key, required this.visible});
+
+  /// IndexedStack keeps every tab alive; refresh permission/mock rows each
+  /// time this tab becomes visible so grants made in other tabs (Cam,
+  /// Override) show up immediately (persistence request).
+  final bool visible;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends State<SettingsScreen>
+    with WidgetsBindingObserver {
   String _locationPermission = 'CHECKING...';
   String _notificationPermission = 'CHECKING...';
+  String _cameraPermission = 'CHECKING...';
   bool _mockAppSelected = false;
   bool _mockActive = false;
 
   @override
   void initState() {
     super.initState();
-    _refresh();
+    WidgetsBinding.instance.addObserver(this);
+    // First refresh runs in didChangeDependencies (fires right after init).
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (widget.visible) _refresh();
+  }
+
+  @override
+  void didUpdateWidget(covariant SettingsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.visible && !oldWidget.visible) _refresh();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Returning from system settings (grant flows) re-reads the real state.
+    if (state == AppLifecycleState.resumed) _refresh();
   }
 
   Future<void> _refresh() async {
     final location = await PermissionService.describeLocationPermission();
     final notification = await PermissionService.hasNotificationPermission();
+    bool camera = false;
+    try {
+      camera = await PermissionService.hasCameraPermission();
+    } catch (_) {}
     bool selected = false;
     bool active = false;
     try {
@@ -48,6 +84,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() {
       _locationPermission = location;
       _notificationPermission = notification ? 'GRANTED' : 'DENIED';
+      _cameraPermission = camera ? 'GRANTED' : 'DENIED';
       _mockAppSelected = selected;
       _mockActive = active;
     });
@@ -75,6 +112,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await _refresh();
     if (!mounted) return;
     _toast('Notification permission updated');
+  }
+
+  /// Cam tab permission management also lives in Settings (user request).
+  Future<void> _requestCameraPermission() async {
+    final granted = await PermissionService.requestCameraPermission();
+    await _refresh();
+    if (!mounted) return;
+    _toast(
+      granted ? 'Camera permission granted' : 'Camera permission denied',
+      error: !granted,
+    );
   }
 
   Future<void> _openDeveloperSettings() async {
@@ -385,6 +433,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     _infoRow('Location permission', _locationPermission),
+                    _infoRow('Camera permission', _cameraPermission),
                     _infoRow('Mock location app',
                         _mockAppSelected ? 'SELECTED' : 'NOT SELECTED'),
                     _infoRow(
@@ -401,11 +450,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         const SizedBox(width: 8),
                         Expanded(
                           child: OutlinedButton(
-                            onPressed: () => openAppSettings(),
-                            child: const Text('App settings'),
+                            onPressed: _requestCameraPermission,
+                            child: const Text('Camera'),
                           ),
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton(
+                        onPressed: () => openAppSettings(),
+                        child: const Text('App settings'),
+                      ),
                     ),
                     const SizedBox(height: 8),
                     SizedBox(

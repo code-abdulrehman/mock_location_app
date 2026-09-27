@@ -23,6 +23,8 @@ class _LocationScreenState extends State<LocationScreen> {
       TextEditingController(text: '24.8607');
   final TextEditingController _lngController =
       TextEditingController(text: '67.0011');
+  final FocusNode _latFocus = FocusNode();
+  final FocusNode _lngFocus = FocusNode();
 
   double currentLat = 0.0;
   double currentLng = 0.0;
@@ -45,6 +47,7 @@ class _LocationScreenState extends State<LocationScreen> {
     super.initState();
     _simulation = context.read<SimulationController>();
     _simulation.addListener(_onSimulationChanged);
+    _simulation.fix.addListener(_onFixChanged);
     _bootstrap();
     _pollTimer = Timer.periodic(_pollInterval, (_) => _pollStatus());
   }
@@ -52,7 +55,10 @@ class _LocationScreenState extends State<LocationScreen> {
   @override
   void dispose() {
     _simulation.removeListener(_onSimulationChanged);
+    _simulation.fix.removeListener(_onFixChanged);
     _pollTimer?.cancel();
+    _latFocus.dispose();
+    _lngFocus.dispose();
     _latController.dispose();
     _lngController.dispose();
     super.dispose();
@@ -65,6 +71,21 @@ class _LocationScreenState extends State<LocationScreen> {
     setState(() => isMockActive = _simulation.mockActive);
   }
 
+  /// Map <-> Override sync (user request): whenever the simulated fix
+  /// changes anywhere else (map recenter, driving, reset), mirror the new
+  /// position into the inputs — unless the user is typing in one of them.
+  void _onFixChanged() {
+    if (!mounted) return;
+    final fix = _simulation.fix.value;
+    if (fix.latitude == 0 && fix.longitude == 0) return;
+    if (_latFocus.hasFocus || _lngFocus.hasFocus) return;
+    final lat = double.parse(fix.latitude.toStringAsFixed(6)).toString();
+    final lng = double.parse(fix.longitude.toStringAsFixed(6)).toString();
+    if (_latController.text != lat) _latController.text = lat;
+    if (_lngController.text != lng) _lngController.text = lng;
+    _formSeeded = true;
+  }
+
   // ---------------------------------------------------------------- lifecycle
 
   Future<void> _bootstrap() async {
@@ -75,6 +96,9 @@ class _LocationScreenState extends State<LocationScreen> {
   }
 
   Future<void> _pollStatus() async {
+    // Permission text is polled too: a grant made in Settings / Cam / system
+    // settings must show up here without restarting (persistence request).
+    await _refreshPermissionText();
     await _refreshCurrentLocation();
     await _refreshMockStatus();
     await _refreshMockAppSelected();
@@ -265,13 +289,13 @@ class _LocationScreenState extends State<LocationScreen> {
                 title: 'Current Device Location',
                 child: Column(
                   children: [
+                    // Latitude + longitude in ONE line (user request).
                     _infoRow(
-                      'Latitude',
-                      hasLocationFix ? currentLat.toStringAsFixed(6) : '--',
-                    ),
-                    _infoRow(
-                      'Longitude',
-                      hasLocationFix ? currentLng.toStringAsFixed(6) : '--',
+                      'Coordinates',
+                      hasLocationFix
+                          ? '${currentLat.toStringAsFixed(6)}, '
+                              '${currentLng.toStringAsFixed(6)}'
+                          : '--',
                     ),
                     _infoRow('Permission Status', permissionText),
                     _infoRow(
@@ -291,6 +315,7 @@ class _LocationScreenState extends State<LocationScreen> {
                     children: [
                       TextFormField(
                         controller: _latController,
+                        focusNode: _latFocus,
                         keyboardType:
                             const TextInputType.numberWithOptions(decimal: true, signed: true),
                         decoration: const InputDecoration(
@@ -303,6 +328,7 @@ class _LocationScreenState extends State<LocationScreen> {
                       const SizedBox(height: 12),
                       TextFormField(
                         controller: _lngController,
+                        focusNode: _lngFocus,
                         keyboardType:
                             const TextInputType.numberWithOptions(decimal: true, signed: true),
                         decoration: const InputDecoration(

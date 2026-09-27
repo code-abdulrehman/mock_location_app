@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -5,12 +6,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:mock_location_app/config/simulation_constants.dart';
 import 'package:mock_location_app/controllers/movement_controller.dart';
+import 'package:mock_location_app/controllers/simulation_controller.dart';
 import 'package:mock_location_app/models/road_segment.dart';
 import 'package:mock_location_app/models/simulated_location.dart';
 import 'package:mock_location_app/models/vehicle_config.dart';
 import 'package:mock_location_app/models/vehicle_type.dart';
 import 'package:mock_location_app/services/camera_stamp_composer.dart';
 import 'package:mock_location_app/services/road_matching_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 RoadSegment segment(
   int wayId,
@@ -596,34 +599,100 @@ void main() {
   });
 
   group('camera stamp composer (Cam tab)', () {
-    const texts = (
-      latitudeText: 'lat  1.50000',
-      longitudeText: 'long  2.50000',
-      realLocationText: 'Real: 1.50000, 2.50000',
-      dateTimeText: '27 Sep 2026  · 12:00',
+    const data = StampData(
+      latitude: '1.500000',
+      longitude: '2.500000',
+      date: '27 Sep 2026',
+      time: '12:00',
+      address: 'Karachi, Pakistan',
+      gpsValid: true,
     );
 
-    test('renders a stamped PNG over the dark fallback', () async {
-      final bytes = await composeStamp(
-        latitudeText: texts.latitudeText,
-        longitudeText: texts.longitudeText,
-        realLocationText: texts.realLocationText,
-        dateTimeText: texts.dateTimeText,
+    Future<Uint8List> makeFrame(int width, int height) async {
+      final recorder = ui.PictureRecorder();
+      Canvas(recorder, Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()))
+          .drawRect(
+        Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+        Paint()..color = const Color(0xFFFF00FF), // magenta marker
       );
-      expect(bytes, isNotNull);
-      expect(bytes!.length, greaterThan(1000));
+      final image = await recorder.endRecording().toImage(width, height);
+      return (await image.toByteData(format: ui.ImageByteFormat.png))!
+          .buffer
+          .asUint8List();
+    }
 
+    Future<({Uint8List rgba, int width, int height})> decodeRgba(
+      Uint8List bytes,
+    ) async {
       final codec = await ui.instantiateImageCodec(bytes);
       final frame = await codec.getNextFrame();
-      expect(frame.image.width, 720);
-      expect(frame.image.height, 1080);
+      final bd =
+          await frame.image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      return (
+        rgba: bd!.buffer.asUint8List(),
+        width: frame.image.width,
+        height: frame.image.height,
+      );
+    }
+
+    Color pixelAt(Uint8List rgba, int width, int x, int y) {
+      final i = (y * width + x) * 4;
+      return Color.fromARGB(255, rgba[i], rgba[i + 1], rgba[i + 2]);
+    }
+
+    test('output keeps the frame size and aspect (no crop, no resize)',
+        () async {
+      final frame = await makeFrame(120, 160);
+      final photo = await composeStamp(frame: frame, data: data);
+      expect(photo, isNotNull);
+      expect(photo!.width, 120);
+      expect(photo.height, 160);
+
+      final out = await decodeRgba(photo.bytes);
+      expect(out.width, 120);
+      expect(out.height, 160);
+
+      // The untouched top of the frame still carries the original pixels —
+      // the old implementation cover-fit into 720x1080 and cropped them away.
+      expect(pixelAt(out.rgba, out.width, 60, 8), const Color(0xFFFF00FF));
+
+      // The stamp card is burned into the bottom-left of the photo itself.
+      expect(pixelAt(out.rgba, out.width, 20, 140), isNot(const Color(0xFFFF00FF)));
+    });
+
+    test('disabled stamp leaves every pixel untouched', () async {
+      final frame = await makeFrame(80, 120);
+      final photo = await composeStamp(
+        frame: frame,
+        data: data,
+        options: const StampOptions(enabled: false),
+      );
+      expect(photo, isNotNull);
+      final out = await decodeRgba(photo!.bytes);
+      expect(out.width, 80);
+      expect(out.height, 120);
+      // Sample grid across the image: still pure magenta everywhere.
+      for (final point in [
+        (5, 5),
+        (40, 10),
+        (75, 60),
+        (10, 115),
+        (40, 110),
+        (70, 118),
+      ]) {
+        expect(
+          pixelAt(out.rgba, out.width, point.$1, point.$2),
+          const Color(0xFFFF00FF),
+          reason: 'pixel at $point should be untouched',
+        );
+      }
     });
 
     test('attaches the map thumbnail when provided', () async {
       final recorder = ui.PictureRecorder();
       Canvas(recorder, const Rect.fromLTWH(0, 0, 64, 48)).drawRect(
         const Rect.fromLTWH(0, 0, 64, 48),
-        Paint()..color = Colors.blue,
+        Paint()..color = const Color(0xFF0000FF), // blue marker
       );
       final mapImage = await recorder.endRecording().toImage(64, 48);
       final mapPng =
@@ -631,19 +700,94 @@ void main() {
               .buffer
               .asUint8List();
 
-      final bytes = await composeStamp(
+      final frame = await makeFrame(120, 160);
+      final photo = await composeStamp(
+        frame: frame,
         mapImage: mapPng,
-        latitudeText: texts.latitudeText,
-        longitudeText: texts.longitudeText,
-        realLocationText: texts.realLocationText,
-        dateTimeText: texts.dateTimeText,
+        data: data,
       );
-      expect(bytes, isNotNull);
+      expect(photo, isNotNull);
+      expect(photo!.width, 120);
+      expect(photo.height, 160);
 
-      final codec = await ui.instantiateImageCodec(bytes!);
-      final frame = await codec.getNextFrame();
-      expect(frame.image.width, 720);
-      expect(frame.image.height, 1080);
+      // At least a thumbnail's worth of pure blue exists inside the photo —
+      // the map was drawn into the card, not merely requested.
+      final out = await decodeRgba(photo.bytes);
+      var bluePixels = 0;
+      for (var i = 0; i < out.rgba.length; i += 4) {
+        if (out.rgba[i] == 0 &&
+            out.rgba[i + 1] == 0 &&
+            out.rgba[i + 2] == 255) {
+          bluePixels++;
+        }
+      }
+      expect(bluePixels, greaterThan(100));
+    });
+
+    test('a broken frame returns null instead of fabricating a photo',
+        () async {
+      final photo = await composeStamp(
+        frame: Uint8List.fromList([1, 2, 3, 4, 5]),
+        data: data,
+      );
+      expect(photo, isNull);
+    });
+  });
+
+  group('location state management (persistence, user request)', () {
+    test('loadSettings restores the last saved location', () async {
+      SharedPreferences.setMockInitialValues({
+        'lastLatitude': 18.5273,
+        'lastLongitude': 73.8567,
+      });
+      final sim = SimulationController();
+      addTearDown(sim.dispose);
+      await sim.loadSettings();
+      expect(sim.current.latitude, 18.5273);
+      expect(sim.current.longitude, 73.8567);
+      expect(sim.settingsLoaded, isTrue);
+    });
+
+    test('loadSettings keeps defaults when nothing was saved yet', () async {
+      SharedPreferences.setMockInitialValues({});
+      final sim = SimulationController();
+      addTearDown(sim.dispose);
+      await sim.loadSettings();
+      expect(sim.current.latitude, 0);
+      expect(sim.current.longitude, 0);
+      expect(sim.settingsLoaded, isTrue);
+    });
+
+    test('every driven position is written so a force-kill reopens on it',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final sim = SimulationController();
+      addTearDown(sim.dispose);
+      await sim.loadSettings();
+
+      sim.applyMovementFix(SimulatedLocation(
+        latitude: 12.3456,
+        longitude: 78.9101,
+        speedMps: 8,
+        bearing: 45,
+        vehicleType: VehicleType.car,
+      ));
+
+      await pumpEventQueue();
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getDouble('lastLatitude'), 12.3456);
+      expect(prefs.getDouble('lastLongitude'), 78.9101);
+    });
+
+    test('explicit saveLastLocation writes both coordinates', () async {
+      SharedPreferences.setMockInitialValues({});
+      final sim = SimulationController();
+      addTearDown(sim.dispose);
+      sim.saveLastLocation(31.5, 74.25);
+      await pumpEventQueue();
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getDouble('lastLatitude'), 31.5);
+      expect(prefs.getDouble('lastLongitude'), 74.25);
     });
   });
 }

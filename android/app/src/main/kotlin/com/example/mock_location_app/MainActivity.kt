@@ -103,6 +103,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         cancelPendingLocationRequest()
+        backgroundExecutor.shutdown()
         super.onDestroy()
     }
 
@@ -454,6 +455,134 @@ class MainActivity : FlutterActivity() {
             "isMock" to isMock,
             "time" to location.time
         )
+    }
+
+    // ------------------------------------------------------------- gallery
+
+    /**
+     * Decodes the composed PNG (off the main thread), compresses it to JPEG
+     * and writes it to Pictures/LocationStamp — via MediaStore on Q+ and via
+     * a plain file + media scan on older devices. Replies only after the
+     * bytes are on disk, so a success path always has a real saved path.
+     */
+    private fun saveJpegToGallery(call: MethodCall, result: MethodChannel.Result) {
+        val png = call.argument<ByteArray>("png")
+        val fileName = call.argument<String>("fileName")
+        if (png == null || png.isEmpty() || fileName.isNullOrBlank()) {
+            result.error("INVALID_ARGUMENT", "png and fileName are required", null)
+            return
+        }
+
+        backgroundExecutor.execute {
+            var reply: Pair<String?, String?>? = null // (successPath, errorCode)
+            try {
+                val bitmap = BitmapFactory.decodeByteArray(png, 0, png.size)
+                    ?: throw IllegalStateException("Could not decode the photo")
+                val bytes = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, bytes)
+                bitmap.recycle()
+                val data = bytes.toByteArray()
+
+                val savedPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    saveViaMediaStore(data, fileName)
+                } else {
+                    saveToPublicPictures(data, fileName)
+                }
+                reply = savedPath to null
+            } catch (e: SecurityException) {
+                reply = null to "STORAGE_PERMISSION"
+            } catch (e: Exception) {
+                reply = null to (e.message ?: "SAVE_FAILED")
+            }
+            mainHandler.post {
+                val pair = reply
+                if (pair == null) {
+                    result.error("SAVE_FAILED", "Save did not run", null)
+                } else if (pair.first != null) {
+                    result.success(pair.first)
+                } else {
+                    result.error(pair.second ?: "SAVE_FAILED", "Could not save the photo", null)
+                }
+            }
+        }
+    }
+
+    /** Q+ MediaStore insert with IS_PENDING so only complete files exist. */
+    private fun saveViaMediaStore(data: ByteArray, fileName: String): String {
+        val resolver = contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(
+                MediaStore.Images.Media.RELATIVE_PATH,
+                Environment.DIRECTORY_PICTURES + File.separator + GALLERY_DIR
+            )
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("MediaStore refused the insert")
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                out.write(data)
+                out.flush()
+            } ?: throw IllegalStateException("Could not open the output stream")
+        } catch (e: Exception) {
+            resolver.delete(uri, null, null)
+            throw e
+        }
+        values.clear()
+        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+        return uri.toString()
+    }
+
+    /** Pre-Q: plain file under Pictures/LocationStamp + media scan. */
+    private fun saveToPublicPictures(data: ByteArray, fileName: String): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(
+                this, Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            throw SecurityException("WRITE_EXTERNAL_STORAGE is not granted")
+        }
+        val dir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+            GALLERY_DIR
+        )
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw IllegalStateException("Could not create ${dir.absolutePath}")
+        }
+        val file = File(dir, fileName)
+        FileOutputStream(file).use { it.write(data) }
+        MediaScannerConnection.scanFile(this, arrayOf(file.absolutePath), arrayOf("image/jpeg"), null)
+        return file.absolutePath
+    }
+
+    /** Best-effort reverse geocode for the stamp; null is a normal outcome. */
+    private fun reverseGeocode(call: MethodCall, result: MethodChannel.Result) {
+        val latitude = call.argument<Number>("latitude")?.toDouble()
+        val longitude = call.argument<Number>("longitude")?.toDouble()
+        if (latitude == null || longitude == null) {
+            result.error("INVALID_ARGUMENT", "latitude and longitude are required", null)
+            return
+        }
+
+        backgroundExecutor.execute {
+            var line: String? = null
+            try {
+                // Synchronous API (deprecated but works on every API level and
+                // runs on this background thread — no main-thread blocking).
+                @Suppress("DEPRECATION")
+                val addresses = Geocoder(this, Locale.getDefault())
+                    .getFromLocation(latitude, longitude, 1)
+                if (addresses != null && addresses.isNotEmpty()) {
+                    line = addresses[0].getAddressLine(0)
+                }
+            } catch (ignored: Exception) {
+                // No network / no geocoder — the stamp simply omits the address.
+            }
+            mainHandler.post { result.success(line) }
+        }
     }
 
     // ------------------------------------------------------------------ helpers

@@ -1,23 +1,32 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 
 import '../controllers/simulation_controller.dart';
 import '../services/camera_stamp_composer.dart';
+import '../services/gallery_service.dart';
+import '../services/location_service.dart';
 import '../services/map_service.dart';
 import '../services/permission_service.dart';
+import '../widgets/gps_stamp_overlay.dart';
 
-/// Cam tab (spec addition): a photo card whose picture carries the stamped
-/// latitude/longitude, the device's real location, the date-time and a
-/// small map image attached bottom-center. A "Current location" toggle
-/// keeps the stamp in sync with the live (mock) position; the side panel
-/// sets coordinates and date-time manually.
+/// Cam tab: a full-screen GPS stamp camera (spec §5).
+///
+/// - Portrait: viewfinder fills the stage, controls in a bottom bar.
+///   Landscape: viewfinder + a right-hand control rail. Never stretched —
+///   the preview sits in an aspect box, not in a distorted fill.
+/// - The compact GPS card (map / coordinates / address / date-time / GPS
+///   indicator) is overlaid live over the preview and burned into the saved
+///   photo through the same shared [StampLayout] math (spec §6).
+/// - Capture takes a real frame at the camera's maximum resolution, freezes
+///   the stamp data at the press moment, composes it in image space and only
+///   reports success after the gallery write completed (spec §7-§8).
 class CameraScreen extends StatefulWidget {
   const CameraScreen({super.key, required this.visible});
 
@@ -29,7 +38,8 @@ class CameraScreen extends StatefulWidget {
   State<CameraScreen> createState() => _CameraScreenState();
 }
 
-class _CameraScreenState extends State<CameraScreen> {
+class _CameraScreenState extends State<CameraScreen>
+    with WidgetsBindingObserver {
   static bool get _inFlutterTest =>
       Platform.environment.containsKey('FLUTTER_TEST');
 
@@ -41,18 +51,30 @@ class _CameraScreenState extends State<CameraScreen> {
   late final SimulationController _sim;
 
   CameraController? _camera;
+  List<CameraDescription> _cameras = const [];
+  int _cameraIndex = 0;
   bool _cameraTried = false;
+  String? _cameraError;
   MapLibreMapController? _miniMap;
 
   bool _panelOpen = false;
   bool _useCurrentLocation = true;
   late double _lat;
   late double _lng;
-  late DateTime _when;
 
+  /// Manual date-time override; null = the live clock (device timezone).
+  DateTime? _manualWhen;
+
+  /// Last reverse-geocoded line + the 4-decimal coordinate key it belongs to.
+  String? _address;
+  String? _addressKey;
+
+  /// The stamped photo (PNG bytes) currently shown after a capture.
   Uint8List? _captured;
-  String? _capturedPath;
+  String? _savedPath;
+  String? _pendingFileName;
   bool _capturing = false;
+  bool _saveFailed = false;
 
   final TextEditingController _latField = TextEditingController();
   final TextEditingController _lngField = TextEditingController();
@@ -61,10 +83,11 @@ class _CameraScreenState extends State<CameraScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _sim = context.read<SimulationController>();
-    _when = DateTime.now();
     _seedFromCenter();
     _sim.fix.addListener(_onFixChanged);
+    _refreshAddress();
     if (widget.visible) _scheduleCameraStart();
   }
 
@@ -75,14 +98,26 @@ class _CameraScreenState extends State<CameraScreen> {
       _scheduleCameraStart();
     } else if (!widget.visible && oldWidget.visible) {
       // Free the camera device while the tab is hidden.
-      _disposeCamera();
+      unawaited(_disposeCamera());
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused) {
+      unawaited(_disposeCamera());
+    } else if (state == AppLifecycleState.resumed && widget.visible) {
+      _cameraTried = false;
+      _scheduleCameraStart();
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _sim.fix.removeListener(_onFixChanged);
-    _disposeCamera();
+    unawaited(_disposeCamera());
     _latField.dispose();
     _lngField.dispose();
     super.dispose();
@@ -92,7 +127,7 @@ class _CameraScreenState extends State<CameraScreen> {
 
   void _scheduleCameraStart() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && widget.visible) _startCamera();
+      if (mounted && widget.visible) unawaited(_startCamera());
     });
   }
 
@@ -100,41 +135,66 @@ class _CameraScreenState extends State<CameraScreen> {
     if (_inFlutterTest || _cameraTried) return;
     _cameraTried = true;
     final granted = await PermissionService.requestCameraPermission();
-    if (!granted || !mounted || !widget.visible) return;
-    try {
-      final cameras = await availableCameras();
-      if (cameras.isEmpty) return;
-      var chosen = cameras.first;
-      for (final description in cameras) {
-        if (description.lensDirection == CameraLensDirection.back) {
-          chosen = description;
-          break;
-        }
+    if (!granted || !mounted || !widget.visible) {
+      if (!granted && mounted) {
+        setState(() => _cameraError = 'Camera permission denied');
       }
-      final controller = CameraController(
-        chosen,
-        ResolutionPreset.medium,
-        enableAudio: false,
-      );
-      await controller.initialize();
-      if (!mounted || !widget.visible) {
-        await controller.dispose();
+      return;
+    }
+    try {
+      _cameras = await availableCameras();
+      if (_cameras.isEmpty) {
+        setState(() => _cameraError = 'No camera available on this device');
         return;
       }
-      setState(() => _camera = controller);
+      await _openCamera();
     } catch (_) {
-      // Preview unavailable: the placeholder explains it; stamps still work.
+      setState(
+        () => _cameraError = 'Camera unavailable — stamps still work',
+      );
     }
   }
 
-  void _disposeCamera() {
+  /// Initializes the camera at the maximum supported resolution (spec §7:
+  /// the saved picture must keep full quality, never a preview-sized frame).
+  Future<void> _openCamera() async {
+    final chosen = _cameras[_cameraIndex % _cameras.length];
+    final controller = CameraController(
+      chosen,
+      ResolutionPreset.max,
+      enableAudio: false,
+    );
+    await controller.initialize();
+    if (!mounted || !widget.visible) {
+      try {
+        await controller.dispose();
+      } catch (_) {}
+      return;
+    }
+    setState(() {
+      _camera = controller;
+      _cameraError = null;
+    });
+  }
+
+  Future<void> _flipCamera() async {
+    if (_cameras.length < 2 || _capturing) return;
+    setState(() => _camera = null);
+    await _disposeCamera();
+    _cameraIndex = (_cameraIndex + 1) % _cameras.length;
+    try {
+      await _openCamera();
+    } catch (_) {
+      if (mounted) {
+        setState(() => _cameraError = 'Camera unavailable — stamps still work');
+      }
+    }
+  }
+
+  Future<void> _disposeCamera() async {
     final controller = _camera;
     _camera = null;
     if (controller == null) return;
-    unawaited(_safeDispose(controller));
-  }
-
-  Future<void> _safeDispose(CameraController controller) async {
     try {
       await controller.dispose();
     } catch (_) {
@@ -145,6 +205,36 @@ class _CameraScreenState extends State<CameraScreen> {
   // ------------------------------------------------------------------ state
 
   String _fmt(double value) => value.toStringAsFixed(5);
+
+  String _padded(int value) => value.toString().padLeft(2, '0');
+
+  DateTime get _when => _manualWhen ?? DateTime.now();
+
+  StampOptions get _stampOptions => StampOptions(
+        enabled: _sim.stampEnabled,
+        showMap: _sim.stampShowMap,
+        showCoordinates: _sim.stampShowCoords,
+        showAddress: _sim.stampShowAddress,
+        showDateTime: _sim.stampShowDateTime,
+      );
+
+  /// The stamp content for the CURRENT moment. Called once at capture time,
+  /// so the frozen copy can never drift from what was on screen.
+  StampData _stampData() {
+    final when = _when;
+    final key = _coordKey(_lat, _lng);
+    return StampData(
+      latitude: _lat.toStringAsFixed(6),
+      longitude: _lng.toStringAsFixed(6),
+      date: '${_padded(when.day)} ${_months[when.month - 1]} ${when.year}',
+      time: '${_padded(when.hour)}:${_padded(when.minute)}',
+      address: key == _addressKey ? _address : null,
+      gpsValid: _lat != 0 || _lng != 0,
+    );
+  }
+
+  static String _coordKey(double lat, double lng) =>
+      '${lat.toStringAsFixed(4)},${lng.toStringAsFixed(4)}';
 
   void _seedFromCenter() {
     final center = _sim.mapCenter;
@@ -158,6 +248,7 @@ class _CameraScreenState extends State<CameraScreen> {
     if (!mounted || !widget.visible || !_useCurrentLocation) return;
     setState(_seedFromCenter);
     _syncMiniCamera();
+    _refreshAddress();
   }
 
   void _setUseCurrentLocation(bool value) {
@@ -165,7 +256,10 @@ class _CameraScreenState extends State<CameraScreen> {
       _useCurrentLocation = value;
       if (value) _seedFromCenter();
     });
-    if (value) _syncMiniCamera();
+    if (value) {
+      _syncMiniCamera();
+      _refreshAddress();
+    }
   }
 
   Future<void> _applyPanel() async {
@@ -176,124 +270,177 @@ class _CameraScreenState extends State<CameraScreen> {
       _lng = double.parse(_lngField.text.trim());
     });
     _syncMiniCamera();
+    _refreshAddress();
     if (_sim.showToasts) _sim.showToast('Stamp location updated');
+  }
+
+  /// Resolves the address line for the current coordinates. Cached per
+  /// 4-decimal coordinate key, never blocks capture (spec §9: the stamp
+  /// shows an address when one is available, and honestly omits it when not).
+  void _refreshAddress() {
+    if (_inFlutterTest) return;
+    final key = _coordKey(_lat, _lng);
+    if (key == _addressKey) return;
+    _addressKey = key;
+    unawaited(
+      LocationService.reverseGeocode(_lat, _lng).then((line) {
+        if (!mounted || key != _addressKey) return;
+        setState(() => _address = line);
+      }),
+    );
   }
 
   void _syncMiniCamera() {
     final mini = _miniMap;
     if (mini == null || _inFlutterTest) return;
-    mini.moveCamera(
-      CameraUpdate.newLatLng(LatLng(_lat, _lng)),
-    ).catchError((Object _) => false);
+    mini
+        .moveCamera(CameraUpdate.newLatLng(LatLng(_lat, _lng)))
+        .catchError((Object _) => false);
   }
 
   Future<void> _pickDate() async {
+    final current = _when;
     final picked = await showDatePicker(
       context: context,
-      initialDate: _when,
+      initialDate: current,
       firstDate: DateTime(2020),
       lastDate: DateTime(2100),
     );
     if (picked == null || !mounted) return;
     setState(() {
-      _when = DateTime(picked.year, picked.month, picked.day, _when.hour, _when.minute);
+      _manualWhen = DateTime(
+        picked.year,
+        picked.month,
+        picked.day,
+        current.hour,
+        current.minute,
+      );
     });
   }
 
   Future<void> _pickTime() async {
+    final current = _when;
     final picked = await showTimePicker(
       context: context,
-      initialTime: TimeOfDay.fromDateTime(_when),
+      initialTime: TimeOfDay.fromDateTime(current),
     );
     if (picked == null || !mounted) return;
     setState(() {
-      _when = DateTime(_when.year, _when.month, _when.day, picked.hour, picked.minute);
+      _manualWhen = DateTime(
+        current.year,
+        current.month,
+        current.day,
+        picked.hour,
+        picked.minute,
+      );
     });
   }
 
-  // ------------------------------------------------------------- text blocks
-
-  String get _latitudeText => 'lat  ${_fmt(_lat)}';
-
-  String get _longitudeText => 'long  ${_fmt(_lng)}';
-
-  String get _realLocationText {
-    final real = _sim.realDeviceLocation;
-    if (real == null) return 'Real location unavailable';
-    return 'Real: ${_fmt(real.latitude)}, ${_fmt(real.longitude)}';
+  void _toast(String message, {bool error = false}) {
+    if (mounted && _sim.showToasts) _sim.showToast(message, error: error);
   }
 
-  String _padded(int value) => value.toString().padLeft(2, '0');
-
-  String get _dateTimeText {
-    return '${_padded(_when.day)} ${_months[_when.month - 1]} ${_when.year}'
-        '  ·  ${_padded(_when.hour)}:${_padded(_when.minute)}';
-  }
-
-  // ---------------------------------------------------------------- capture
+  // --------------------------------------------------------------- capture
 
   Future<void> _capture() async {
     if (_capturing) return;
-    setState(() => _capturing = true);
+    final camera = _camera;
+    if (camera == null || !camera.value.isInitialized) {
+      _toast('Camera is not ready yet', error: true);
+      return;
+    }
+    setState(() {
+      _capturing = true;
+      _cameraError = null;
+    });
     try {
-      Uint8List? frame;
-      final camera = _camera;
-      if (camera != null && camera.value.isInitialized) {
-        try {
-          final shot = await camera.takePicture();
-          frame = await shot.readAsBytes();
-        } catch (_) {
-          // Preview failure: fall back to the dark background.
-        }
-      }
+      // 1. Freeze the stamp data at the capture moment.
+      final data = _stampData();
+      final options = _stampOptions;
 
-      Uint8List? mapShot;
+      // 2. The real camera frame (never a screenshot of the UI).
+      Uint8List frame;
       try {
-        mapShot = await _miniMap?.takeSnapshot(width: 320, height: 240);
-      } catch (_) {
-        // Mini map not ready: the stamp ships without the thumbnail.
-      }
-
-      final bytes = await composeStamp(
-        frame: frame,
-        mapImage: mapShot,
-        latitudeText: _latitudeText,
-        longitudeText: _longitudeText,
-        realLocationText: _realLocationText,
-        dateTimeText: _dateTimeText,
-      );
-      if (bytes == null) {
-        if (mounted && _sim.showToasts) {
-          _sim.showToast('Could not compose the stamped photo', error: true);
+        final shot = await camera.takePicture();
+        frame = await shot.readAsBytes();
+        try {
+          await File(shot.path).delete();
+        } catch (_) {
+          // Temp cleanup is best-effort.
         }
+      } on CameraException catch (e) {
+        _toast('Capture failed — ${e.description ?? e.code}', error: true);
+        return;
+      }
+      if (frame.isEmpty) {
+        _toast('Capture failed — empty frame', error: true);
         return;
       }
 
-      String? path;
-      try {
-        final dir = await getApplicationDocumentsDirectory();
-        final file = File(
-          '${dir.path}/cam_stamp_'
-          '${DateTime.now().millisecondsSinceEpoch}.png',
-        );
-        await file.writeAsBytes(bytes, flush: true);
-        path = file.path;
-      } catch (_) {
-        // No file system (tests): keep the picture in memory only.
+      // 3. Map thumbnail (optional, never blocks the photo).
+      Uint8List? mapShot;
+      if (options.enabled && options.showMap) {
+        try {
+          mapShot = await _miniMap?.takeSnapshot(width: 480, height: 360);
+        } catch (_) {
+          // Mini map not ready: the stamp ships without the thumbnail.
+        }
+      }
+
+      // 4. Burn the stamp into the pixels at the frame's native size
+      //    (image-space layout — no crop, no resize).
+      final photo = await composeStamp(
+        frame: frame,
+        mapImage: mapShot,
+        data: data,
+        options: options,
+      );
+      if (photo == null) {
+        _toast('Could not compose the stamped photo', error: true);
+        return;
       }
       if (!mounted) return;
       setState(() {
-        _captured = bytes;
-        _capturedPath = path;
+        _captured = photo.bytes;
+        _pendingFileName =
+            'gps_stamp_${DateTime.now().millisecondsSinceEpoch}.jpg';
+        _savedPath = null;
+        _saveFailed = false;
       });
-      if (_sim.showToasts) {
-        _sim.showToast(
-          path != null ? 'Stamped photo saved' : 'Stamped photo captured',
-        );
-      }
+
+      // 5. Gallery write — success is only reported after the file exists.
+      await _saveToGallery();
     } finally {
       if (mounted) setState(() => _capturing = false);
     }
+  }
+
+  Future<void> _saveToGallery() async {
+    final png = _captured;
+    final name = _pendingFileName;
+    if (png == null || name == null) return;
+    try {
+      final path = await GalleryService.savePhoto(png, fileName: name);
+      if (!mounted) return;
+      setState(() {
+        _savedPath = path;
+        _saveFailed = false;
+      });
+      _toast('Photo saved to gallery');
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _saveFailed = true);
+      _toast('Photo captured but save failed — tap Retry save', error: true);
+    }
+  }
+
+  void _retake() {
+    setState(() {
+      _captured = null;
+      _savedPath = null;
+      _pendingFileName = null;
+      _saveFailed = false;
+    });
   }
 
   // ------------------------------------------------------------------ build
@@ -301,177 +448,152 @@ class _CameraScreenState extends State<CameraScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Location stamp camera'),
-        actions: [
-          IconButton(
-            tooltip: _panelOpen ? 'Hide stamp panel' : 'Show stamp panel',
-            icon: Icon(_panelOpen ? Icons.tune : Icons.tune_outlined),
-            onPressed: () => setState(() => _panelOpen = !_panelOpen),
-          ),
-        ],
-      ),
-      body: Stack(
-        children: [
-          Positioned.fill(child: _buildCard(context)),
-          // The side panel floats over the card so the viewfinder keeps the
-          // full width on narrow phones (spec sketch: side panel on demand).
-          if (_panelOpen)
-            Positioned(
-              top: 0,
-              bottom: 0,
-              right: 0,
-              child: _buildPanel(context),
-            ),
-        ],
+      backgroundColor: Colors.black,
+      body: SafeArea(
+        child: Stack(
+          children: [
+            Positioned.fill(child: _buildStage(context)),
+            if (_panelOpen) ...[
+              // Tap-anywhere-outside closes the side panel (user request).
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() => _panelOpen = false),
+                  child: const ColoredBox(color: Colors.transparent),
+                ),
+              ),
+              Positioned(
+                top: 0,
+                bottom: 0,
+                right: 0,
+                child: _buildPanel(context),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
 
-  Widget _buildCard(BuildContext context) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(12),
-      child: Card(
-        margin: EdgeInsets.zero,
-        clipBehavior: Clip.antiAlias,
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+  /// Portrait: viewfinder + bottom control bar. Landscape: viewfinder +
+  /// right-hand control rail (spec §5).
+  Widget _buildStage(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final landscape = constraints.maxWidth > constraints.maxHeight;
+        if (landscape) {
+          return Row(
             children: [
-              // Top row: latitude | longitude (live stamp values).
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      _latitudeText,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                        fontFeatures: [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ),
-                  Text(
-                    _longitudeText,
-                    maxLines: 1,
-                    style: const TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold,
-                      fontFeatures: [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              // Viewfinder with the small map image attached bottom-center.
-              SizedBox(
-                height: 300,
-                child: Stack(
+              Expanded(child: _buildLandscapeViewfinder()),
+              _buildRail(),
+            ],
+          );
+        }
+        return Column(
+          children: [
+            Expanded(child: _buildPortraitViewfinder()),
+            _buildBottomBar(),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildPortraitViewfinder() {
+    // Aspect box, centered: never stretched, letterboxed by the black stage.
+    return Center(
+      child: AspectRatio(
+        aspectRatio: 3 / 4,
+        child: _buildPreviewStack(),
+      ),
+    );
+  }
+
+  Widget _buildLandscapeViewfinder() {
+    return Padding(
+      padding: const EdgeInsets.all(6),
+      child: _buildPreviewStack(),
+    );
+  }
+
+  Widget _buildPreviewStack() {
+    final options = _stampOptions;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _buildViewfinder(),
+        // Live GPS card — same layout math as the burned-in painter.
+        if (_captured == null)
+          IgnorePointer(
+            child: GpsStampOverlay(
+              data: _stampData(),
+              options: options,
+              mapChild:
+                  options.enabled && options.showMap ? _buildMiniMap() : null,
+            ),
+          ),
+        if (_capturing)
+          Container(
+            color: Colors.black54,
+            alignment: Alignment.center,
+            child: const CircularProgressIndicator(),
+          ),
+        if (_cameraError != null && _captured == null)
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: Material(
+              color: Colors.black54,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                child: Row(
                   children: [
-                    Positioned.fill(child: _buildViewfinder()),
-                    Align(
-                      alignment: Alignment.bottomCenter,
-                      child: Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: _buildMiniMap(),
+                    const Icon(Icons.error_outline,
+                        size: 14, color: Colors.amber),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        _cameraError!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Colors.amber,
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(height: 10),
-              // Real location + current-location toggle.
-              Row(
-                children: [
-                  const Icon(Icons.location_on, size: 14, color: Colors.amber),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      _realLocationText,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: Colors.white70,
-                      ),
-                    ),
-                  ),
-                  const Text(
-                    'Current',
-                    style: TextStyle(fontSize: 11, color: Colors.white70),
-                  ),
-                  Switch(
-                    value: _useCurrentLocation,
-                    onChanged: _setUseCurrentLocation,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                ],
-              ),
-              // Date-time row.
-              Row(
-                children: [
-                  const Icon(Icons.schedule, size: 14, color: Colors.white54),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      _dateTimeText,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              // Capture / retake.
-              if (_captured == null)
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: FilledButton.icon(
-                    onPressed: _capturing ? null : _capture,
-                    icon: const Icon(Icons.camera_alt, size: 16),
-                    label: Text(_capturing ? 'Working…' : 'Capture'),
-                  ),
-                )
-              else ...[
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: OutlinedButton(
-                    onPressed: () => setState(() {
-                      _captured = null;
-                      _capturedPath = null;
-                    }),
-                    child: const Text('Retake'),
-                  ),
-                ),
-                if (_capturedPath != null) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    _capturedPath!,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 10, color: Colors.white38),
-                  ),
-                ],
-              ],
-            ],
+            ),
           ),
-        ),
-      ),
+      ],
     );
   }
 
   Widget _buildViewfinder() {
     final captured = _captured;
     if (captured != null) {
-      return Image.memory(captured, fit: BoxFit.cover, gaplessPlayback: true);
+      // Contain, not cover: the preview must show the ENTIRE saved photo.
+      return Image.memory(
+        captured,
+        fit: BoxFit.contain,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => Container(
+          color: const Color(0xFF101820),
+          alignment: Alignment.center,
+          child: const Text(
+            'Could not display the photo',
+            style: TextStyle(color: Colors.white54, fontSize: 12),
+          ),
+        ),
+      );
     }
     final camera = _camera;
     if (camera != null && camera.value.isInitialized) {
-      return CameraPreview(camera);
+      // CameraPreview wraps itself in an AspectRatio — never distorted.
+      return ColoredBox(color: Colors.black, child: CameraPreview(camera));
     }
     return Container(
       color: const Color(0xFF101820),
@@ -485,9 +607,10 @@ class _CameraScreenState extends State<CameraScreen> {
           Text(
             _inFlutterTest
                 ? 'Camera preview (test placeholder)'
-                : (_cameraTried
-                    ? 'Camera unavailable — stamps still work'
-                    : 'Starting camera…'),
+                : (_cameraError ??
+                    (_cameraTried
+                        ? 'Camera unavailable — stamps still work'
+                        : 'Starting camera…')),
             textAlign: TextAlign.center,
             style: const TextStyle(color: Colors.white54, fontSize: 11),
           ),
@@ -498,47 +621,223 @@ class _CameraScreenState extends State<CameraScreen> {
 
   Widget _buildMiniMap() {
     return Container(
-      width: 132,
-      height: 96,
       clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.white70, width: 1.5),
-        boxShadow: const [
-          BoxShadow(
-            color: Colors.black38,
-            blurRadius: 6,
-            offset: Offset(0, 2),
-          ),
-        ],
-      ),
+      decoration: const BoxDecoration(color: Colors.blueGrey),
       child: _inFlutterTest
           ? Container(
               color: Colors.blueGrey.shade100,
               child: const Icon(Icons.map, size: 22, color: Colors.blueGrey),
             )
-          : MapLibreMap(
-              styleString: MapService.styleUrl(_sim.mapStyle),
-              initialCameraPosition: CameraPosition(
-                target: LatLng(_lat, _lng),
-                zoom: 15.5,
-              ),
-              onMapCreated: (controller) => _miniMap = controller,
-              scrollGesturesEnabled: false,
-              zoomGesturesEnabled: false,
-              rotateGesturesEnabled: false,
-              tiltGesturesEnabled: false,
-              compassEnabled: false,
-              logoEnabled: false,
-              myLocationEnabled: false,
+          : Stack(
+              children: [
+                Positioned.fill(
+                  child: MapLibreMap(
+                    styleString: MapService.styleUrl(_sim.mapStyle),
+                    initialCameraPosition: CameraPosition(
+                      target: LatLng(_lat, _lng),
+                      // Wider overview (user request: the thumbnail was far
+                      // too zoomed in at 15.5).
+                      zoom: 12.5,
+                    ),
+                    onMapCreated: (controller) => _miniMap = controller,
+                    scrollGesturesEnabled: false,
+                    zoomGesturesEnabled: false,
+                    rotateGesturesEnabled: false,
+                    tiltGesturesEnabled: false,
+                    compassEnabled: false,
+                    logoEnabled: false,
+                    myLocationEnabled: false,
+                  ),
+                ),
+                // The stamp location pin: the camera targets (_lat, _lng)
+                // at the exact center, so a centered pin marks it (user
+                // request: the pin never showed on the snapshot).
+                const Center(
+                  child: Tooltip(
+                    message: 'Stamp location',
+                    child: Icon(
+                      Icons.location_on,
+                      size: 22,
+                      color: Colors.redAccent,
+                      shadows: [
+                        Shadow(color: Colors.black54, blurRadius: 4),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
     );
   }
 
+  // --------------------------------------------------------------- controls
+
+  Widget _roundButton(IconData icon, String tooltip, VoidCallback? onTap) {
+    return Tooltip(
+      message: tooltip,
+      child: IconButton(
+        icon: Icon(icon, color: Colors.white70),
+        onPressed: onTap,
+        color: Colors.white70,
+      ),
+    );
+  }
+
+  List<Widget> _leadingControls() => [
+        if (_cameras.length > 1)
+          _roundButton(Icons.cameraswitch, 'Switch camera', _flipCamera),
+        _roundButton(
+          Icons.tune,
+          'Stamp settings',
+          () => setState(() => _panelOpen = !_panelOpen),
+        ),
+      ];
+
+  Widget _captureControl() {
+    if (_captured != null) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          OutlinedButton(
+            onPressed: _retake,
+            child: const Text('Retake'),
+          ),
+          if (_saveFailed) ...[
+            const SizedBox(width: 8),
+            FilledButton(
+              onPressed: _saveToGallery,
+              child: const Text('Retry save'),
+            ),
+          ],
+        ],
+      );
+    }
+    return Tooltip(
+      message: 'Capture',
+      child: SizedBox(
+        width: 64,
+        height: 64,
+        child: FilledButton(
+          onPressed: _capturing ? null : _capture,
+          style: FilledButton.styleFrom(
+            padding: EdgeInsets.zero,
+            shape: const CircleBorder(),
+          ),
+          child: _capturing
+              ? const SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.camera_alt),
+        ),
+      ),
+    );
+  }
+
+  Widget _trailingControls() => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text(
+            'Current',
+            style: TextStyle(fontSize: 11, color: Colors.white70),
+          ),
+          Switch(
+            value: _useCurrentLocation,
+            onChanged: _setUseCurrentLocation,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+        ],
+      );
+
+  /// Save/failed status line shown under the preview after a capture.
+  Widget? _captureStatus() {
+    if (_captured == null) return null;
+    final text = _saveFailed
+        ? 'Photo captured — save failed, tap Retry save'
+        : (_savedPath ?? 'Photo captured');
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      child: Row(
+        children: [
+          Icon(
+            _saveFailed ? Icons.error_outline : Icons.check_circle,
+            size: 14,
+            color: _saveFailed ? Colors.amber : Colors.greenAccent,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11, color: Colors.white70),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBottomBar() {
+    return Container(
+      color: const Color(0xF0000000),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_captureStatus() != null) _captureStatus()!,
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: _leadingControls(),
+                ),
+                _captureControl(),
+                _trailingControls(),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRail() {
+    return Container(
+      width: 168,
+      color: const Color(0xF0000000),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+      child: Column(
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: _leadingControls(),
+          ),
+          const Spacer(),
+          Center(child: _captureControl()),
+          const Spacer(),
+          _captureStatus() ?? const SizedBox.shrink(),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: _trailingControls(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ----------------------------------------------------------------- panel
+
   Widget _buildPanel(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final sim = _sim;
+    final width = math.min(300.0, MediaQuery.sizeOf(context).width * 0.85);
     return Container(
-      width: 260,
+      width: width,
       decoration: BoxDecoration(
         color: scheme.surface,
         border: Border(left: BorderSide(color: scheme.outlineVariant)),
@@ -604,7 +903,7 @@ class _CameraScreenState extends State<CameraScreen> {
                 onPressed: _pickDate,
                 icon: const Icon(Icons.event, size: 16),
                 label: Text(
-                  '${_when.day.toString().padLeft(2, '0')} '
+                  '${_padded(_when.day)} '
                   '${_months[_when.month - 1]} ${_when.year}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -615,8 +914,7 @@ class _CameraScreenState extends State<CameraScreen> {
                 onPressed: _pickTime,
                 icon: const Icon(Icons.schedule, size: 16),
                 label: Text(
-                  '${_when.hour.toString().padLeft(2, '0')}:'
-                  '${_when.minute.toString().padLeft(2, '0')}',
+                  '${_padded(_when.hour)}:${_padded(_when.minute)}',
                 ),
               ),
               const SizedBox(height: 12),
@@ -647,6 +945,64 @@ class _CameraScreenState extends State<CameraScreen> {
                     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                 ],
+              ),
+              const Divider(height: 20),
+              const Text(
+                'GPS stamp on photo',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+              ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('GPS stamp', style: TextStyle(fontSize: 13)),
+                value: sim.stampEnabled,
+                onChanged: (value) {
+                  sim.setStampEnabled(value);
+                  setState(() {});
+                },
+              ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title:
+                    const Text('Map thumbnail', style: TextStyle(fontSize: 13)),
+                value: sim.stampShowMap,
+                onChanged: (value) {
+                  sim.setStampShowMap(value);
+                  setState(() {});
+                },
+              ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title:
+                    const Text('Coordinates', style: TextStyle(fontSize: 13)),
+                value: sim.stampShowCoords,
+                onChanged: (value) {
+                  sim.setStampShowCoords(value);
+                  setState(() {});
+                },
+              ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Address', style: TextStyle(fontSize: 13)),
+                value: sim.stampShowAddress,
+                onChanged: (value) {
+                  sim.setStampShowAddress(value);
+                  setState(() {});
+                },
+              ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title:
+                    const Text('Date & time', style: TextStyle(fontSize: 13)),
+                value: sim.stampShowDateTime,
+                onChanged: (value) {
+                  sim.setStampShowDateTime(value);
+                  setState(() {});
+                },
               ),
             ],
           ),

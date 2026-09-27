@@ -10,6 +10,7 @@ import 'package:mock_location_app/screens/home_shell.dart';
 import 'package:mock_location_app/screens/map_screen.dart';
 import 'package:mock_location_app/screens/settings_screen.dart';
 import 'package:mock_location_app/widgets/autopilot_panel.dart';
+import 'package:mock_location_app/widgets/gps_stamp_overlay.dart';
 import 'package:mock_location_app/widgets/movement_controls.dart';
 import 'package:mock_location_app/widgets/vehicle_marker.dart';
 import 'package:mock_location_app/widgets/vehicle_selector.dart';
@@ -458,19 +459,56 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('plain map taps set nothing while autopilot is hidden',
+  testWidgets('map tap drops an editable pin, not an autopilot destination',
       (tester) async {
     await pumpApp(tester);
     final sim = controllerOf(tester, find.byType(MapScreen));
 
-    // No pick mode exists, so a tap on the map stays inert.
+    // No pick mode exists: a tap never creates a destination (autopilot is
+    // hidden) — instead it drops the editable location pin bar.
     expect(find.text('Set destination'), findsNothing);
     expect(find.text('Tap the map to set the destination'), findsNothing);
+    expect(find.text('Pin dropped — drag it or set here'), findsNothing);
 
     await tester.tap(find.text('Map (test placeholder)'));
     await tester.pump();
     expect(sim.movement.destination, isNull);
     expect(find.byType(AutopilotPanel), findsNothing);
+    expect(find.text('Pin dropped — drag it or set here'), findsOneWidget);
+
+    // Cancel dismisses the pin without touching the position.
+    final before = sim.current;
+    await tester.tap(find.text('Cancel'));
+    await tester.pump();
+    expect(find.text('Pin dropped — drag it or set here'), findsNothing);
+    expect(sim.current, before);
+
+    await flushSnackbars(tester);
+    await disposeApp(tester);
+  });
+
+  testWidgets('"Set here" applies the dropped pin as the location',
+      (tester) async {
+    await pumpApp(tester);
+    final sim = controllerOf(tester, find.byType(MapScreen));
+
+    // Drop the pin, then confirm — the placeholder tap carries
+    // MapService.defaultTarget, so the local fix lands there and the
+    // outcome is reported (non-mock session: keep it as the default).
+    await tester.tap(find.text('Map (test placeholder)'));
+    await tester.pump();
+    expect(find.text('Pin dropped — drag it or set here'), findsOneWidget);
+
+    await tester.tap(find.text('Set here'));
+    await tester.pump();
+    expect(find.text('Pin dropped — drag it or set here'), findsNothing);
+    expect(sim.mockActive, isFalse);
+    expect(sim.current.latitude, closeTo(24.8607, 0.0001));
+    expect(sim.current.longitude, closeTo(67.0011, 0.0001));
+    expect(
+      find.text('Position set here — start the session to inject it'),
+      findsOneWidget,
+    );
 
     await flushSnackbars(tester);
     await disposeApp(tester);
@@ -540,19 +578,22 @@ void main() {
     await pumpApp(tester);
 
     expect(find.byType(CameraScreen), findsNothing);
-    expect(find.text('Location stamp camera'), findsNothing);
+    expect(find.byType(GpsStampOverlay), findsNothing);
 
     await tapNav(tester, 'Cam');
     await tester.pump();
 
     expect(find.byType(CameraScreen), findsOneWidget);
-    expect(find.text('Location stamp camera'), findsOneWidget);
-    expect(find.text('Capture'), findsOneWidget);
+    expect(find.text('Camera preview (test placeholder)'), findsOneWidget);
+    expect(find.byTooltip('Capture'), findsOneWidget);
+    expect(find.byTooltip('Stamp settings'), findsOneWidget);
     expect(find.text('Current'), findsOneWidget);
+    // The live GPS card sits over the preview before any capture.
+    expect(find.byType(GpsStampOverlay), findsOneWidget);
 
     await tapNav(tester, 'Map');
     await tester.pump();
-    expect(find.text('Location stamp camera'), findsNothing);
+    expect(find.byType(GpsStampOverlay), findsNothing);
 
     await disposeApp(tester);
   });

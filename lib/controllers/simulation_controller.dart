@@ -96,6 +96,11 @@ class SimulationController extends ChangeNotifier {
   bool _cameraFollow = true;
   bool _notificationsEnabled = true;
   bool _showToasts = true;
+  bool _stampEnabled = true;
+  bool _stampShowMap = true;
+  bool _stampShowCoords = true;
+  bool _stampShowAddress = true;
+  bool _stampShowDateTime = true;
   MapStyle _mapStyle = MapService.defaultStyle;
   bool _mockActive = false;
   bool _settingsLoaded = false;
@@ -111,6 +116,11 @@ class SimulationController extends ChangeNotifier {
   bool get cameraFollow => _cameraFollow;
   bool get notificationsEnabled => _notificationsEnabled;
   bool get showToasts => _showToasts;
+  bool get stampEnabled => _stampEnabled;
+  bool get stampShowMap => _stampShowMap;
+  bool get stampShowCoords => _stampShowCoords;
+  bool get stampShowAddress => _stampShowAddress;
+  bool get stampShowDateTime => _stampShowDateTime;
   MapStyle get mapStyle => _mapStyle;
   bool get mockActive => _mockActive;
   bool get settingsLoaded => _settingsLoaded;
@@ -148,6 +158,11 @@ class SimulationController extends ChangeNotifier {
       _cameraFollow = prefs.getBool('cameraFollow') ?? true;
       _notificationsEnabled = prefs.getBool('notificationsEnabled') ?? true;
       _showToasts = prefs.getBool('showToasts') ?? true;
+      _stampEnabled = prefs.getBool('stampEnabled') ?? true;
+      _stampShowMap = prefs.getBool('stampShowMap') ?? true;
+      _stampShowCoords = prefs.getBool('stampShowCoords') ?? true;
+      _stampShowAddress = prefs.getBool('stampShowAddress') ?? true;
+      _stampShowDateTime = prefs.getBool('stampShowDateTime') ?? true;
       final vehicleName = prefs.getString('vehicleType');
       if (vehicleName != null) {
         for (final type in VehicleType.values) {
@@ -157,6 +172,16 @@ class SimulationController extends ChangeNotifier {
       _speedKmh = clampSpeed(
         prefs.getDouble('speedKmh') ?? _config.defaultSpeedKmh,
       );
+      // Last known user location (saved on every explicit set / recenter):
+      // the map reopens at the same spot the user left it (local storage).
+      final savedLat = prefs.getDouble('lastLatitude');
+      final savedLng = prefs.getDouble('lastLongitude');
+      if (savedLat != null &&
+          savedLng != null &&
+          (savedLat != 0 || savedLng != 0)) {
+        _current = _current.copyWith(latitude: savedLat, longitude: savedLng);
+        _emitFix();
+      }
       _settingsLoaded = true;
       notifyListeners();
     } catch (_) {
@@ -190,6 +215,25 @@ class SimulationController extends ChangeNotifier {
     try {
       await (await SharedPreferences.getInstance()).setString(key, value);
     } catch (_) {}
+  }
+
+  /// Persists the user's location to local storage (spec: user location data
+  /// must survive restarts — the map reopens on the last set position).
+  void saveLastLocation(double latitude, double longitude) {
+    _lastPersistedAt = DateTime.now();
+    _saveDouble('lastLatitude', latitude);
+    _saveDouble('lastLongitude', longitude);
+  }
+
+  DateTime _lastPersistedAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Throttled (5 s) location persistence while the vehicle drives, so a
+  /// force-kill mid-session still reopens on the position actually reached
+  /// ("every single location" must survive restarts — user request).
+  void _maybePersistLocation() {
+    final now = DateTime.now();
+    if (now.difference(_lastPersistedAt).inMilliseconds < 5000) return;
+    saveLastLocation(_current.latitude, _current.longitude);
   }
 
   // ------------------------------------------------------------- start/stop
@@ -258,6 +302,7 @@ class SimulationController extends ChangeNotifier {
       _current = fix;
       _mockActive = true;
       _emitFix();
+      saveLastLocation(latitude, longitude);
       _publish.start(fixProvider: () => _current, intervalMs: _intervalMs);
       movement.syncTo(fix);
       // A (re)sync means "look at the new position": re-engage camera follow
@@ -289,10 +334,39 @@ class SimulationController extends ChangeNotifier {
     }
   }
 
+  /// Drag-and-drop marker (user request): move the simulated position to a
+  /// manually dropped point on the map. While a mock session runs the native
+  /// publisher is re-synced in place (same path as the Override tab);
+  /// otherwise only the local fix moves — and it is saved as the new default.
+  Future<OperationResult> setDroppedLocation(
+    double latitude,
+    double longitude,
+  ) async {
+    if (_mockActive) {
+      return setManualLocation(latitude, longitude);
+    }
+    final fix = _current.copyWith(
+      latitude: latitude,
+      longitude: longitude,
+      speedMps: 0,
+      bearing: 0,
+      isActive: false,
+    );
+    _current = fix;
+    _emitFix();
+    saveLastLocation(latitude, longitude);
+    movement.syncTo(fix);
+    setCameraFollow(true);
+    notifyListeners();
+    return const OperationResult(
+      success: true,
+      message: 'Position set here — start the session to inject it',
+    );
+  }
+
   /// Starts the native session at the current simulated position if it is
   /// not running yet (Tab 2 controls auto-start, spec §11).
-  Future<OperationResult> ensureSession() async {
-    if (_mockActive && _state == SimulationState.running) {
+  Future<OperationResult> ensureSession() async {    if (_mockActive && _state == SimulationState.running) {
       return const OperationResult(success: true);
     }
     if (_state == SimulationState.paused) {
@@ -356,6 +430,9 @@ class SimulationController extends ChangeNotifier {
       _mockActive = false;
       _current = _current.copyWith(speedMps: 0, isActive: false);
       _emitFix();
+      if (_current.latitude != 0 || _current.longitude != 0) {
+        saveLastLocation(_current.latitude, _current.longitude);
+      }
       _setState(SimulationState.idle);
       return const OperationResult(success: true);
     } on PlatformException catch (e) {
@@ -382,6 +459,7 @@ class SimulationController extends ChangeNotifier {
   void applyMovementFix(SimulatedLocation next) {
     _current = next.copyWith(isActive: _mockActive);
     _emitFix();
+    _maybePersistLocation();
   }
 
   /// Records the device's real location (Tab 1 poll) as the map fallback
@@ -430,15 +508,15 @@ class SimulationController extends ChangeNotifier {
     }
   }
 
-  /// Where the "my location" button should aim the camera: the live
-  /// simulated fix while the mock session runs, otherwise the device's
-  /// real location (falling back to the built-in default).
+  /// Where the map's default / "my location" camera aims: the last set or
+  /// simulated position (whatever the Override tab chose or the vehicle
+  /// drove to stays the default), falling back to the device's real fix and
+  /// finally the built-in default.
   SimulatedLocation get mapCenter {
     final hasCurrent = _current.latitude != 0 || _current.longitude != 0;
-    if (_mockActive && hasCurrent) return _current;
+    if (hasCurrent) return _current;
     final real = _realDeviceLocation;
     if (real != null) return real;
-    if (hasCurrent) return _current;
     return SimulatedLocation(
       latitude: MapService.defaultTarget.latitude,
       longitude: MapService.defaultTarget.longitude,
@@ -477,6 +555,7 @@ class SimulationController extends ChangeNotifier {
       bearing: 0,
     );
     _emitFix();
+    saveLastLocation(real.latitude, real.longitude);
     setCameraFollow(true);
     notifyListeners();
     return const OperationResult(
@@ -546,6 +625,41 @@ class SimulationController extends ChangeNotifier {
     if (value == _showToasts) return;
     _showToasts = value;
     _saveBool('showToasts', value);
+    notifyListeners();
+  }
+
+  void setStampEnabled(bool value) {
+    if (value == _stampEnabled) return;
+    _stampEnabled = value;
+    _saveBool('stampEnabled', value);
+    notifyListeners();
+  }
+
+  void setStampShowMap(bool value) {
+    if (value == _stampShowMap) return;
+    _stampShowMap = value;
+    _saveBool('stampShowMap', value);
+    notifyListeners();
+  }
+
+  void setStampShowCoords(bool value) {
+    if (value == _stampShowCoords) return;
+    _stampShowCoords = value;
+    _saveBool('stampShowCoords', value);
+    notifyListeners();
+  }
+
+  void setStampShowAddress(bool value) {
+    if (value == _stampShowAddress) return;
+    _stampShowAddress = value;
+    _saveBool('stampShowAddress', value);
+    notifyListeners();
+  }
+
+  void setStampShowDateTime(bool value) {
+    if (value == _stampShowDateTime) return;
+    _stampShowDateTime = value;
+    _saveBool('stampShowDateTime', value);
     notifyListeners();
   }
 

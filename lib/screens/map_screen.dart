@@ -51,10 +51,33 @@ class _MapScreenState extends State<MapScreen> {
   math.Point<double>? _vehiclePoint;
   math.Point<double>? _destPoint;
 
+  // One-shot "open centered on the location" flag (see _centerOnLocationOnce).
+  bool _initialCentered = false;
+
+  // Editable location pin (user request): tap the map to drop it, drag it
+  // anywhere, and releasing the drag (or "Set here") makes that spot the
+  // user's location. Properly managed state — it survives rebuilds until
+  // confirmed or cancelled.
+  LatLng? _pendingPin;
+  math.Point<double>? _pinPoint;
+
+  // Drag-and-drop ghost: `_dragTarget` says which pin is under the finger
+  // (`_dragVehicle` = position marker, `_dragPin` = pending location pin).
+  static const int _dragVehicle = 0;
+  static const int _dragPin = 1;
+  int? _dragTarget;
+  math.Point<double>? _dragPoint;
+  math.Point<double>? _dragBase;
+
+  // Projection scheduling: single-flight with a trailing re-run so a camera
+  // move during an in-flight projection is never dropped (marker must stay
+  // glued to the map while scrolling / zooming).
+  bool _projectQueued = false;
+  bool _projectionDirty = false;
+
   bool _controlsVisible = true;
   bool _topControlsVisible = true;
   bool _pickingDestination = false;
-  bool _projectQueued = false;
 
   // Route preview: the planned polyline current-position -> destination,
   // drawn automatically whenever the destination or position changes.
@@ -68,12 +91,14 @@ class _MapScreenState extends State<MapScreen> {
     _sim = context.read<SimulationController>();
     _sim.arrivalMessage.addListener(_onArrival);
     _sim.fix.addListener(_onFixChanged);
+    _sim.addListener(_onControllerStateChanged);
     _routeVehicle = _sim.vehicleType;
     _lastCamera = _initialCamera();
   }
 
   @override
   void dispose() {
+    _sim.removeListener(_onControllerStateChanged);
     _sim.arrivalMessage.removeListener(_onArrival);
     _sim.fix.removeListener(_onFixChanged);
     _projectionTimer?.cancel();
@@ -85,12 +110,30 @@ class _MapScreenState extends State<MapScreen> {
   /// immediately instead of waiting for the next 80 ms timer frame, so the
   /// vehicle visibly moves in real time.
   void _onFixChanged() {
+    _centerOnLocationOnce();
     _scheduleRoutePreview();
+    _scheduleProjection();
+  }
+
+  /// SharedPreferences load / permission polls notify the controller too —
+  /// retry the one-shot centering whenever that happens.
+  void _onControllerStateChanged() {
+    if (!_initialCentered) _centerOnLocationOnce();
+  }
+
+  /// Batches re-projections to a single in-flight pass: the loop re-runs
+  /// while new camera moves / fixes arrive, so the marker and the dropped
+  /// pin are never drawn from stale screen coordinates (zoom/pan drift).
+  void _scheduleProjection() {
+    _projectionDirty = true;
     if (_projectQueued || _controller == null) return;
     _projectQueued = true;
     Future.microtask(() async {
+      while (_projectionDirty && mounted && _controller != null) {
+        _projectionDirty = false;
+        await _project();
+      }
       _projectQueued = false;
-      await _project();
     });
   }
 
@@ -133,11 +176,46 @@ class _MapScreenState extends State<MapScreen> {
     _projectionTimer?.cancel();
     _projectionTimer =
         Timer.periodic(const Duration(milliseconds: 80), (_) => _project());
+    _centerOnLocationOnce();
     unawaited(_project());
   }
 
-  math.Point<double> _toScreenPoint(math.Point raw) =>
-      math.Point<double>(raw.x.toDouble(), raw.y.toDouble());
+  /// The map always OPENS centered on the user's location (user request:
+  /// "location default center me map show ho"). The initial camera is built
+  /// in initState, before SharedPreferences finishes loading — without this
+  /// one-shot the restored location could stay parked at a screen edge or
+  /// behind the FWD/BACK controls. Runs once, as soon as the map exists,
+  /// settings are loaded and a real fix (saved or device) is known.
+  void _centerOnLocationOnce() {
+    if (_initialCentered) return;
+    if (!_sim.settingsLoaded) return;
+    final fix = _sim.current;
+    if (fix.latitude == 0 && fix.longitude == 0) return;
+    final map = _controller;
+    if (map == null) return;
+    _initialCentered = true;
+    _followed = LatLng(fix.latitude, fix.longitude);
+    _followedBearing = fix.bearing;
+    unawaited(() async {
+      try {
+        await map.moveCamera(
+          CameraUpdate.newCameraPosition(
+            CameraPosition(
+              target: LatLng(fix.latitude, fix.longitude),
+              zoom: 16.5,
+              tilt: 50,
+              bearing: fix.bearing,
+            ),
+          ),
+        );
+      } catch (_) {
+        // Map may be disposing.
+      }
+    }());
+  }
+
+  math.Point<double> _toScreenPoint(math.Point raw, double dpr) =>
+      math.Point<double>(raw.x.toDouble() / dpr, raw.y.toDouble() / dpr);
 
   /// Projects the vehicle/destination onto screen space and, while camera
   /// follow is enabled, keeps the camera locked onto the vehicle.
@@ -145,8 +223,16 @@ class _MapScreenState extends State<MapScreen> {
     final map = _controller;
     if (map == null || !mounted) return;
 
+    // Native projection = PHYSICAL pixels, Flutter overlays = LOGICAL —
+    // captured before any await (device pixel ratio, e.g. 2 on a 720p/320dpi
+    // phone). Without this division every marker renders at dpr × its
+    // offset: pinned to the bottom-right corner when the camera centers on
+    // it, sliding at double speed while zooming / scrolling (user report).
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+
     final fix = _sim.current;
     final dest = _sim.movement.destination;
+    final pin = _pendingPin;
     final hasVehicle = fix.latitude != 0 || fix.longitude != 0;
 
     if (hasVehicle && _sim.cameraFollow) {
@@ -181,16 +267,19 @@ class _MapScreenState extends State<MapScreen> {
     final targets = <LatLng>[];
     if (hasVehicle) targets.add(LatLng(fix.latitude, fix.longitude));
     if (dest != null) targets.add(dest);
+    if (pin != null) targets.add(pin);
     if (targets.isEmpty) {
-      if (_vehiclePoint != null || _destPoint != null) {
+      if (_vehiclePoint != null || _destPoint != null || _pinPoint != null) {
         setState(() {
           _vehiclePoint = null;
           _destPoint = null;
+          _pinPoint = null;
         });
       }
       return;
     }
 
+    // Convert with the pixel ratio captured at the top of this frame.
     List<math.Point> points;
     try {
       points = await map.toScreenLocationBatch(targets);
@@ -201,19 +290,23 @@ class _MapScreenState extends State<MapScreen> {
 
     var index = 0;
     final vehiclePoint =
-        hasVehicle ? _toScreenPoint(points[index++]) : null;
-    final destPoint = dest != null ? _toScreenPoint(points[index]) : null;
+        hasVehicle ? _toScreenPoint(points[index++], dpr) : null;
+    final destPoint =
+        dest != null ? _toScreenPoint(points[index++], dpr) : null;
+    final pinPoint = pin != null ? _toScreenPoint(points[index], dpr) : null;
 
     final vehicleChanged =
         vehiclePoint?.x != _vehiclePoint?.x ||
         vehiclePoint?.y != _vehiclePoint?.y;
     final destChanged =
         destPoint?.x != _destPoint?.x || destPoint?.y != _destPoint?.y;
-    if (!vehicleChanged && !destChanged) return;
+    final pinChanged = pinPoint?.x != _pinPoint?.x || pinPoint?.y != _pinPoint?.y;
+    if (!vehicleChanged && !destChanged && !pinChanged) return;
 
     setState(() {
       _vehiclePoint = vehiclePoint;
       _destPoint = destPoint;
+      _pinPoint = pinPoint;
     });
   }
 
@@ -224,33 +317,134 @@ class _MapScreenState extends State<MapScreen> {
     }
   }
 
-  Future<void> _recenter() async {
-    // The marker, this camera animation and the 80 ms follow loop must all
-    // target the SAME point. Previously the button animated to `mapCenter`
-    // (the real GPS fix while no mock session runs) while the follow loop
-    // dragged the camera to `_sim.current` — the two camera operations
-    // fought each other and the current-position marker ended up stranded
-    // in a corner behind the movement controls ("my location" button
-    // appeared broken).
-    if (!_sim.mockActive) {
-      // No mock session: snap the local fix to a freshly fetched real
-      // location so `_sim.current` (what the marker draws) is the single
-      // source of truth.
-      final result = await _sim.resetLocation();
-      if (!result.success && _sim.showToasts) {
-        _sim.showToast(
-          result.message ?? 'Device location unavailable',
-          error: true,
-        );
+  // ------------------------------------------------------ drag-and-drop pin
+
+  /// Shared drag handling for the position marker and the pending pin.
+  /// Camera follow is suspended so the projection loop does not yank the
+  /// dragged pin out from under the finger.
+  void _onDragStart(int target, math.Point<double>? base) {
+    if (_sim.cameraFollow) _sim.setCameraFollow(false);
+    _dragTarget = target;
+    _dragBase = base;
+  }
+
+  void _onMarkerDragStart(DragStartDetails _) =>
+      _onDragStart(_dragVehicle, _vehiclePoint);
+
+  void _onPinDragStart(DragStartDetails _) =>
+      _onDragStart(_dragPin, _pinPoint);
+
+  void _onDragUpdate(DragUpdateDetails details) {
+    final base = _dragBase ??
+        (_dragTarget == _dragPin ? _pinPoint : _vehiclePoint);
+    if (base == null) return;
+    final next = math.Point<double>(
+      base.x + details.delta.dx,
+      base.y + details.delta.dy,
+    );
+    setState(() => _dragPoint = next);
+  }
+
+  void _onDragCancel() {
+    setState(() {
+      _dragPoint = null;
+      _dragBase = null;
+      _dragTarget = null;
+    });
+  }
+
+  /// On release the dropped screen point is converted back to geo
+  /// coordinates and becomes the user's location (mock session updates in
+  /// place; otherwise the local fix moves and is saved as the default).
+  Future<void> _onDragEnd() async {
+    final target = _dragTarget;
+    final point = _dragPoint;
+    setState(() {
+      _dragPoint = null;
+      _dragBase = null;
+      _dragTarget = null;
+    });
+    if (point == null || target == null) return;
+    final map = _controller;
+    if (map == null) return; // Test placeholder: nothing to convert with.
+    if (!mounted) return;
+    try {
+      // Inverse of the projection: `_dragPoint` is in LOGICAL pixels, the
+      // native conversion expects PHYSICAL — scale back up by the dpr.
+      final dpr = MediaQuery.devicePixelRatioOf(context);
+      final latLng = await map.toLatLng(
+        math.Point<double>(point.x * dpr, point.y * dpr),
+      );
+      if (target == _dragPin) {
+        setState(() => _pendingPin = latLng);
       }
-    } else {
-      // The live vehicle fix IS the current location while mocking.
-      await _sim.fetchRealLocation();
+      await _applyDroppedLocation(latLng);
+    } catch (_) {
+      // Map disposing / conversion failed: keep the previous position.
     }
+  }
+
+  /// Sets the user's location to [point] (dropped pin or dragged marker),
+  /// clears the pending pin and reports the outcome.
+  Future<void> _applyDroppedLocation(LatLng point) async {
+    final result =
+        await _sim.setDroppedLocation(point.latitude, point.longitude);
+    if (!mounted) return;
+    setState(() {
+      _pendingPin = null;
+      _pinPoint = null;
+      _dragPoint = null;
+      _dragBase = null;
+      _dragTarget = null;
+    });
+    _scheduleProjection();
+    if (_sim.showToasts) {
+      _sim.showToast(
+        result.message ??
+            (result.success
+                ? 'Location set here'
+                : 'Could not set the location'),
+        error: !result.success,
+      );
+    }
+  }
+
+  Future<void> _confirmPin() async {
+    final pin = _pendingPin;
+    if (pin == null) return;
+    await _applyDroppedLocation(pin);
+  }
+
+  void _cancelPin() {
+    setState(() {
+      _pendingPin = null;
+      _pinPoint = null;
+      _dragPoint = null;
+      _dragBase = null;
+      _dragTarget = null;
+    });
+    _scheduleProjection();
+  }
+
+  Future<void> _recenter() async {
+    // This button NEVER resets the position — "Reset location" lives in
+    // Settings (user request). It simply opens the map at the spot the user
+    // has actually moved to, and persists that location to local storage.
+    var target = _sim.current;
+    var hasTarget = target.latitude != 0 || target.longitude != 0;
+    if (!hasTarget) {
+      // No fix yet: read the device once so the button still lands
+      // somewhere sensible.
+      await _sim.fetchRealLocation();
+      final real = _sim.realDeviceLocation;
+      if (real != null) {
+        target = real;
+        hasTarget = true;
+      }
+    }
+    if (!hasTarget) target = _sim.mapCenter;
+    _sim.saveLastLocation(target.latitude, target.longitude);
     _sim.setCameraFollow(true);
-    final marker = _sim.current;
-    final hasMarker = marker.latitude != 0 || marker.longitude != 0;
-    final target = hasMarker ? marker : _sim.mapCenter;
     // Pre-seed the follow target so the 80 ms projection loop does not
     // immediately fight the running animation.
     _followed = LatLng(target.latitude, target.longitude);
@@ -271,6 +465,52 @@ class _MapScreenState extends State<MapScreen> {
     } catch (_) {
       // Map may be disposing.
     }
+  }
+
+  /// Bottom bar for the pending location pin: drag the pin to adjust it,
+  /// then confirm ("Set here") or cancel. Placed above the movement
+  /// controls so it never covers them.
+  Widget _buildPinBar() {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: Colors.black87,
+        borderRadius: BorderRadius.circular(10),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Row(
+            children: [
+              const Icon(Icons.push_pin, size: 16, color: Colors.redAccent),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  'Pin dropped — drag it or set here',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              TextButton(
+                onPressed: _cancelPin,
+                child: const Text(
+                  'Cancel',
+                  style: TextStyle(color: Colors.white70, fontSize: 12),
+                ),
+              ),
+              const SizedBox(width: 4),
+              FilledButton(
+                onPressed: _confirmPin,
+                child: const Text('Set here', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   /// Explicit destination entry (spec §10): a form for users who prefer
@@ -299,12 +539,17 @@ class _MapScreenState extends State<MapScreen> {
     _confirmDestination(latLng);
   }
 
-  /// Single tap only acts in pick mode: it drops the pin at the tapped
-  /// spot and the location is stored behind the scenes (spec §10).
+  /// Single tap: in pick mode it drops the autopilot destination (spec §10).
+  /// While autopilot is hidden it drops the EDITABLE location pin — drag it
+  /// to fine-tune, then confirm to set the user's location there.
   void _onMapTapped(math.Point<double> _, LatLng latLng) {
-    if (!SimulationConstants.autopilotEnabled) return;
-    if (!_pickingDestination) return;
-    _confirmDestination(latLng);
+    if (SimulationConstants.autopilotEnabled) {
+      if (!_pickingDestination) return;
+      _confirmDestination(latLng);
+      return;
+    }
+    setState(() => _pendingPin = latLng);
+    _scheduleProjection();
   }
 
   void _confirmDestination(LatLng destination) {
@@ -404,6 +649,14 @@ class _MapScreenState extends State<MapScreen> {
     final driving = movement.autopilotActive;
 
     final styleUrl = MapService.styleUrl(sim.mapStyle);
+    // While dragging, the dragged pin follows the finger instead of the
+    // last projected geo point.
+    final markerPoint = (_dragTarget == _dragVehicle && _dragPoint != null)
+        ? _dragPoint
+        : _vehiclePoint;
+    final pinScreen = (_dragTarget == _dragPin && _dragPoint != null)
+        ? _dragPoint
+        : _pinPoint;
     if (_controller != null && _styleUrl != styleUrl) {
       _styleUrl = styleUrl;
       unawaited(_controller!.setStyle(styleUrl));
@@ -447,7 +700,14 @@ class _MapScreenState extends State<MapScreen> {
                       initialCameraPosition: _lastCamera,
                       trackCameraPosition: true,
                       onMapCreated: _onMapCreated,
-                      onCameraMove: (position) => _lastCamera = position,
+                      onCameraMove: (position) {
+                        _lastCamera = position;
+                        // Re-project on every camera move so the marker
+                        // tracks the map while scrolling / zooming instead
+                        // of lagging behind by up to 80 ms (user report).
+                        _scheduleProjection();
+                      },
+                      onCameraIdle: _scheduleProjection,
                       onMapClick: _onMapTapped,
                       onMapLongClick: _onMapLongClick,
                       // Gesture tuning (user request: zoom/move felt far
@@ -459,19 +719,59 @@ class _MapScreenState extends State<MapScreen> {
                       doubleClickZoomEnabled: false,
                       rotateGesturesEnabled: false,
                       tiltGesturesEnabled: false,
+                      compassEnabled: false,
                     ),
             ),
           ),
 
-          // Vehicle marker (small icon; centered on its projected point).
-          if (_vehiclePoint != null)
+          // Position marker (small icon; centered on its projected point).
+          // Draggable: drop it anywhere to set the location there.
+          if (markerPoint != null)
             Positioned(
-              left: _vehiclePoint!.x - VehicleMarker.size / 2,
-              top: _vehiclePoint!.y - VehicleMarker.size / 2,
-              child: VehicleMarker(
-                vehicle: sim.vehicleType,
-                bearing: sim.current.bearing,
-                active: sim.mockActive,
+              left: markerPoint.x - VehicleMarker.size / 2,
+              top: markerPoint.y - VehicleMarker.size / 2,
+              child: GestureDetector(
+                onPanStart: _onMarkerDragStart,
+                onPanUpdate: _onDragUpdate,
+                onPanEnd: (_) => unawaited(_onDragEnd()),
+                onPanCancel: _onDragCancel,
+                child: Transform.scale(
+                  scale: _dragTarget == _dragVehicle && _dragPoint != null
+                      ? 1.15
+                      : 1.0,
+                  child: VehicleMarker(
+                    vehicle: sim.vehicleType,
+                    bearing: sim.current.bearing,
+                    active: sim.mockActive,
+                  ),
+                ),
+              ),
+            ),
+
+          // Editable location pin dropped by a map tap (tip = coordinate).
+          if (_pendingPin != null && pinScreen != null)
+            Positioned(
+              left: pinScreen.x - 20,
+              top: pinScreen.y - 40,
+              child: GestureDetector(
+                onPanStart: _onPinDragStart,
+                onPanUpdate: _onDragUpdate,
+                onPanEnd: (_) => unawaited(_onDragEnd()),
+                onPanCancel: _onDragCancel,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.move,
+                  child: Tooltip(
+                    message: 'Location pin — drag to adjust',
+                    child: Icon(
+                      Icons.location_on,
+                      size: 40,
+                      color: Colors.redAccent,
+                      shadows: const [
+                        Shadow(color: Colors.black54, blurRadius: 6),
+                      ],
+                    ),
+                  ),
+                ),
               ),
             ),
 
@@ -580,6 +880,8 @@ class _MapScreenState extends State<MapScreen> {
                     );
                   },
                 ),
+                // Editable pin bar: shown while a tapped pin is pending.
+                if (_pendingPin != null) _buildPinBar(),
                 // Autopilot options (destination bars, Start panel) are
                 // hidden while autopilotEnabled = false.
                 if (SimulationConstants.autopilotEnabled)

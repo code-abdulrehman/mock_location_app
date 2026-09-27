@@ -93,14 +93,7 @@ class GpsStampOverlay extends StatelessWidget {
         if (options.showCoordinates) {
           children.add(theme.line(
             row,
-            'LAT  ${data.latitude}',
-            color: data.gpsValid ? Colors.white : Colors.white70,
-            fontSize: layout.fontSizeCoord,
-          ));
-          row++;
-          children.add(theme.line(
-            row,
-            'LON  ${data.longitude}',
+            '${data.latitude}, ${data.longitude}',
             color: data.gpsValid ? Colors.white : Colors.white70,
             fontSize: layout.fontSizeCoord,
           ));

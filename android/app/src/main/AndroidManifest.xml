@@ -14,6 +14,12 @@
     <!-- Android 13+ notification permission for the persistent notification. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 
+    <!-- Saving a stamped photo to Pictures/LocationStamp (legacy devices only;
+         on Android 10+ MediaStore needs no permission). -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28"/>
+
     <application
         android:label="Mock Location Tester"
         android:name="${applicationName}"

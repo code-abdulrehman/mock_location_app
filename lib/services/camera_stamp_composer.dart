@@ -78,10 +78,8 @@ class StampLayout {
     // Row heights (line height = font * 1.30).
     final rows = <double>[];
     if (options.showAddress) rows.add(fontSizeAddress * 1.30);
-    if (options.showCoordinates) {
-      rows.add(fontSizeCoord * 1.30);
-      rows.add(fontSizeCoord * 1.30);
-    }
+    // Latitude + longitude share ONE line (user request).
+    if (options.showCoordinates) rows.add(fontSizeCoord * 1.30);
     if (options.showDateTime) rows.add(fontSizeMeta * 1.30);
     rows.add(fontSizeGps * 1.30); // GPS indicator row (always present)
     rowHeights = rows;
@@ -89,7 +87,7 @@ class StampLayout {
     final contentH = rows.fold<double>(0, (sum, h) => sum + h) +
         gap * math.max(rows.length - 1, 0);
     final textBlockH = contentH;
-    final minCardH = hasMap ? mapH + 2 * pad : 0;
+    final minCardH = hasMap ? mapH + 2 * pad : 0.0;
     cardH = math.max(textBlockH + 2 * pad, minCardH);
 
     var cardW = pad * 2 + (hasMap ? mapW + gap : 0) + textW;
@@ -135,6 +133,7 @@ class StampLayout {
   late final double mapW;
   late final double mapH;
   late final double textW;
+  late final double cardH;
   late final Rect cardRect;
   late final Rect? mapRect;
   late final double textLeft;
@@ -221,16 +220,7 @@ void paintGpsStamp(
   if (options.showCoordinates) {
     _drawStampLine(
       canvas,
-      'LAT  ${data.latitude}',
-      Offset(layout.textLeft, layout.rowTops[row]),
-      fontSize: layout.fontSizeCoord,
-      width: layout.textW,
-      color: data.gpsValid ? Colors.white : Colors.white70,
-    );
-    row++;
-    _drawStampLine(
-      canvas,
-      'LON  ${data.longitude}',
+      '${data.latitude}, ${data.longitude}',
       Offset(layout.textLeft, layout.rowTops[row]),
       fontSize: layout.fontSizeCoord,
       width: layout.textW,
@@ -332,7 +322,10 @@ Future<StampedPhoto?> composeStamp({
     final height = photo.height;
 
     final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder, Rect.fromLTWH(0, 0, width, height));
+    final canvas = Canvas(
+      recorder,
+      Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+    );
     canvas.drawImage(photo, Offset.zero, Paint());
 
     if (options.enabled) {

@@ -113,8 +113,8 @@ void main() {
     await pumpOverrideTab(tester);
 
     expect(find.text('Mock Location Tester'), findsOneWidget);
-    expect(find.text('24.860700'), findsOneWidget);
-    expect(find.text('67.001100'), findsOneWidget);
+    // Latitude + longitude share a single line (user request).
+    expect(find.text('24.860700, 67.001100'), findsOneWidget);
     expect(find.text('GRANTED'), findsOneWidget);
     expect(find.text('Mock Location: OFF'), findsOneWidget);
 

@@ -30,6 +30,7 @@ class _HomeShellState extends State<HomeShell> {
   /// Map is the default tab.
   static const int _mapTab = 1;
   static const int _cameraTab = 2;
+  static const int _settingsTab = 3;
 
   int _index = _mapTab;
 
@@ -77,7 +78,7 @@ class _HomeShellState extends State<HomeShell> {
         const LocationScreen(),
         const MapScreen(),
         CameraScreen(visible: _index == _cameraTab),
-        const SettingsScreen(),
+        SettingsScreen(visible: _index == _settingsTab),
       ],
     );
 
