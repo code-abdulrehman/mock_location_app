@@ -20,27 +20,17 @@ class AutopilotPanel extends StatelessWidget {
   ) async {
     final session = await sim.ensureSession();
     if (!session.success) {
-      if (session.message != null && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(session.message!),
-            backgroundColor: Colors.red.shade700,
-          ),
-        );
+      if (session.message != null) {
+        sim.showToast(session.message!, error: true);
       }
       return;
     }
     final ok = await sim.movement.startAutopilot(destination);
-    if (!ok && context.mounted) {
+    if (!ok) {
       final reason = sim.movement.statusMessage.value ??
           'No road route found to the destination';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(reason),
-          backgroundColor: Colors.red.shade700,
-        ),
-      );
-    } else if (ok) {
+      sim.showToast(reason, error: true);
+    } else {
       sim.setCameraFollow(true);
     }
     sim.refresh();

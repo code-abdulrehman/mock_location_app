@@ -69,4 +69,30 @@ class PermissionService {
       return 'UNKNOWN';
     }
   }
+
+  // ------------------------------------------------------------- camera (Cam tab)
+
+  static Future<bool> hasCameraPermission() async {
+    try {
+      final status = await Permission.camera.status;
+      return status.isGranted;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  /// Requests camera access only when it has not been granted yet (Cam tab).
+  static Future<bool> requestCameraPermission() async {
+    if (await hasCameraPermission()) return true;
+    try {
+      final status = await Permission.camera.request();
+      return status.isGranted;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
 }

@@ -154,6 +154,26 @@ class PathPlan {
   final double endT;
 }
 
+/// Polyline for a [PathPlan]: partial entry on the first edge, every
+/// junction vertex in between, partial exit on the last edge — used for the
+/// on-map route preview (spec §10).
+List<LatLng> planPolyline(PathPlan plan) {
+  final edges = plan.edges;
+  final points = <LatLng>[];
+  for (var i = 0; i < edges.length; i++) {
+    final edge = edges[i];
+    if (i == 0) {
+      points.add(lerpLatLng(edge.from, edge.to, plan.startT));
+    }
+    if (i == edges.length - 1) {
+      points.add(lerpLatLng(edge.from, edge.to, plan.endT));
+    } else {
+      points.add(edge.to);
+    }
+  }
+  return points;
+}
+
 // ---------------------------------------------------------------- road graph
 
 /// In-memory road graph built from [RoadSegment]s of all loaded cells.
@@ -476,6 +496,14 @@ class RoadNetwork {
   final Set<String> _loadedCells = <String>{};
   final Set<String> _inFlight = <String>{};
 
+  /// Cells whose last fetch failed → failure time (epoch ms). Driving
+  /// off-road retries the attach every 16 ms tick, so without this backoff a
+  /// single unreachable Overpass cell would be re-requested in a storm.
+  final Map<String, int> _failedCells = <String, int>{};
+
+  /// How long to wait before retrying a cell that failed to fetch.
+  static const int _failedRetryBackoffMs = 30000;
+
   String? lastError;
   bool get isLoading => _inFlight.isNotEmpty;
   int get loadedCellCount => _loadedCells.length;
@@ -525,10 +553,19 @@ class RoadNetwork {
 
   Future<void> _fetchCell(String key) async {
     if (_loadedCells.contains(key) || _inFlight.contains(key)) return;
-    // Widget tests have no (and must not make) network calls; movement simply
-    // reports "road data unavailable" there.
+    final failedAt = _failedCells[key];
+    if (failedAt != null) {
+      if (DateTime.now().millisecondsSinceEpoch - failedAt <
+          _failedRetryBackoffMs) {
+        return;
+      }
+      _failedCells.remove(key);
+    }
+    // Widget tests have no (and must not make) network calls; road data is
+    // simply unavailable there and movement drives freely.
     if (Platform.environment.containsKey('FLUTTER_TEST')) {
       lastError = 'Road data unavailable in tests';
+      _failedCells[key] = DateTime.now().millisecondsSinceEpoch;
       return;
     }
     _inFlight.add(key);
@@ -545,11 +582,14 @@ class RoadNetwork {
       );
       graph.addSegments(segments);
       _loadedCells.add(key);
+      _failedCells.remove(key);
       lastError = null;
     } on RoadDataUnavailable catch (e) {
       lastError = e.message;
+      _failedCells[key] = DateTime.now().millisecondsSinceEpoch;
     } catch (e) {
       lastError = '$e';
+      _failedCells[key] = DateTime.now().millisecondsSinceEpoch;
     } finally {
       _inFlight.remove(key);
     }
@@ -558,6 +598,7 @@ class RoadNetwork {
   void clear() {
     _loadedCells.clear();
     _inFlight.clear();
+    _failedCells.clear();
     lastError = null;
   }
 }

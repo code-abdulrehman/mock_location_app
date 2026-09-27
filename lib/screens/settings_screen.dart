@@ -55,15 +55,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   void _toast(String message, {bool error = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(message),
-          backgroundColor:
-              error ? Colors.red.shade700 : Colors.green.shade700,
-        ),
-      );
+    context.read<SimulationController>().showToast(message, error: error);
   }
 
   // ----------------------------------------------------------------- actions

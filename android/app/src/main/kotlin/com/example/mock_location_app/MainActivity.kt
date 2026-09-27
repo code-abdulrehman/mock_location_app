@@ -4,31 +4,46 @@ import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.location.Geocoder
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.util.Locale
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FlutterActivity() {
 
     companion object {
         private const val CHANNEL_NAME = "com.example.location_override/location"
+        private const val GALLERY_CHANNEL = "com.example.mock_location_app/gallery"
         private const val LOCATION_TIMEOUT_MS = 10_000L
         private const val ARRIVAL_CHANNEL_ID = "arrival_channel"
         private const val ARRIVAL_NOTIFICATION_ID = 2001
+        private const val GALLERY_DIR = "LocationStamp"
+        private const val JPEG_QUALITY = 95
     }
 
     /** A fully populated fix from Dart (spec §9). */
@@ -42,6 +57,7 @@ class MainActivity : FlutterActivity() {
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val backgroundExecutor = Executors.newSingleThreadExecutor()
     private val locationRequestInFlight = AtomicBoolean(false)
 
     private var pendingLocationResult: MethodChannel.Result? = null
@@ -71,6 +87,15 @@ class MainActivity : FlutterActivity() {
                     "isMockLocationAppSelected" ->
                         result.success(MockLocationManager.isMockLocationAppSelected(this))
                     "openDeveloperSettings" -> openDeveloperSettings(result)
+                    "reverseGeocode" -> reverseGeocode(call, result)
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, GALLERY_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "saveJpeg" -> saveJpegToGallery(call, result)
                     else -> result.notImplemented()
                 }
             }

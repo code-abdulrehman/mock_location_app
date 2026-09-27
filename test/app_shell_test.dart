@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maplibre_gl/maplibre_gl.dart';
+import 'package:mock_location_app/controllers/movement_controller.dart';
 import 'package:mock_location_app/controllers/simulation_controller.dart';
 import 'package:mock_location_app/main.dart';
+import 'package:mock_location_app/screens/camera_screen.dart';
 import 'package:mock_location_app/screens/home_shell.dart';
 import 'package:mock_location_app/screens/map_screen.dart';
 import 'package:mock_location_app/screens/settings_screen.dart';
@@ -186,15 +189,19 @@ void main() {
     await pumpApp(tester);
 
     expect(find.byType(VehicleSelector), findsOneWidget);
+    expect(find.byIcon(Icons.my_location), findsOneWidget);
+    // The shell owns Settings; the map never shows its own settings button.
+    expect(find.byIcon(Icons.settings), findsNothing);
+
     await tester.tap(find.byTooltip('Hide map controls'));
     await tester.pumpAndSettle();
     expect(find.byType(VehicleSelector), findsNothing);
-    expect(find.byIcon(Icons.settings), findsNothing);
+    expect(find.byIcon(Icons.my_location), findsNothing);
 
     await tester.tap(find.byTooltip('Show map controls'));
     await tester.pumpAndSettle();
     expect(find.byType(VehicleSelector), findsOneWidget);
-    expect(find.byIcon(Icons.settings), findsOneWidget);
+    expect(find.byIcon(Icons.my_location), findsOneWidget);
 
     await disposeApp(tester);
   });
@@ -224,37 +231,35 @@ void main() {
     final sim = controllerOf(tester, find.byType(MapScreen));
 
     expect(sim.vehicleType.name, 'car');
+    // Collapsed state shows only the selected vehicle icon (no label).
+    await tester.tap(find.byTooltip('Switch vehicle'));
+    await tester.pumpAndSettle();
+
     await tester.tap(find.byTooltip('Motorcycle'));
     await tester.pump(const Duration(milliseconds: 250));
 
     expect(sim.vehicleType.name, 'motorcycle');
+    // The same toggle closes the icon list again.
+    await tester.tap(find.byTooltip('Switch vehicle'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Motorcycle'), findsNothing);
 
     await disposeApp(tester);
   });
 
-  testWidgets('long-press drops a destination and shows the autopilot panel',
+  testWidgets('long-press is inert while autopilot options are hidden',
       (tester) async {
     await pumpApp(tester);
     final sim = controllerOf(tester, find.byType(MapScreen));
 
     await tester.longPress(find.text('Map (test placeholder)'));
     await tester.pump();
-    expect(sim.movement.destination, isNotNull);
-    expect(find.byType(AutopilotPanel), findsOneWidget);
-    expect(find.text('Set destination'), findsNothing);
-    expect(
-      find.descendant(
-        of: find.byType(AutopilotPanel),
-        matching: find.text('Start'),
-      ),
-      findsOneWidget,
-    );
 
-    // Clearing hides the panel again.
-    await tester.tap(find.byTooltip('Clear destination'));
-    await tester.pump();
+    // Autopilot options are disabled (autopilotEnabled = false): no pin
+    // drops, no panel, no Set destination bar.
     expect(sim.movement.destination, isNull);
     expect(find.byType(AutopilotPanel), findsNothing);
+    expect(find.text('Set destination'), findsNothing);
 
     await flushSnackbars(tester);
     await disposeApp(tester);
@@ -360,7 +365,7 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('autopilot start without road data reports a clear error',
+  testWidgets('autopilot panel stays hidden without road data',
       (tester) async {
     await pumpApp(tester);
     final sim = controllerOf(tester, find.byType(MapScreen));
@@ -368,20 +373,11 @@ void main() {
     await tester.longPress(find.text('Map (test placeholder)'));
     await tester.pump();
 
-    final startButton = find.descendant(
-      of: find.byType(AutopilotPanel),
-      matching: find.text('Start'),
-    );
-    await tester.ensureVisible(startButton);
-    await tester.pump();
-    await tester.tap(startButton);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.pump(const Duration(milliseconds: 200));
-
-    // In the test environment road data is intentionally unavailable: the
-    // autopilot must refuse loudly instead of driving off-road (spec §7).
-    expect(find.textContaining('autopilot paused'), findsOneWidget);
+    // No Start button can appear, so the "autopilot paused" error path
+    // (spec §7) stays unreachable while the options are hidden.
+    expect(find.byType(AutopilotPanel), findsNothing);
+    expect(find.text('Start'), findsNothing);
+    expect(find.textContaining('autopilot paused'), findsNothing);
     expect(sim.movement.hasRoadEdge, isFalse);
 
     await flushSnackbars(tester);
@@ -441,34 +437,123 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('set destination form validates and sets a destination',
+  testWidgets('destination entry options stay hidden', (tester) async {
+    await pumpApp(tester);
+    final sim = controllerOf(tester, find.byType(MapScreen));
+
+    // The whole entry surface (Set destination bar + coordinate dialog
+    // button) is removed while autopilotEnabled = false.
+    expect(find.byType(AutopilotPanel), findsNothing);
+    expect(find.text('Set destination'), findsNothing);
+    expect(find.byTooltip('Enter coordinates'), findsNothing);
+
+    // Even a programmatic destination never reveals the hidden options.
+    sim.movement.setDestination(const LatLng(24.8607, 67.0011));
+    sim.refresh();
+    await tester.pump();
+    expect(find.byType(AutopilotPanel), findsNothing);
+    expect(find.text('Start'), findsNothing);
+
+    await flushSnackbars(tester);
+    await disposeApp(tester);
+  });
+
+  testWidgets('plain map taps set nothing while autopilot is hidden',
       (tester) async {
     await pumpApp(tester);
     final sim = controllerOf(tester, find.byType(MapScreen));
 
-    expect(find.byType(AutopilotPanel), findsNothing);
-    await tester.tap(find.text('Set destination'));
-    await tester.pumpAndSettle();
-
-    // Out-of-range latitude keeps the dialog open with a field error.
-    await tester.enterText(find.byType(TextFormField).at(0), '999');
-    await tester.enterText(find.byType(TextFormField).at(1), '67.0011');
-    await tester.tap(find.text('Set'));
-    await tester.pump();
-    expect(find.text('Must be -90 to 90'), findsOneWidget);
-    expect(sim.movement.destination, isNull);
-
-    // Valid coordinates close the dialog and drop the pin.
-    await tester.enterText(find.byType(TextFormField).at(0), '24.8607');
-    await tester.tap(find.text('Set'));
-    await tester.pumpAndSettle();
-
-    expect(sim.movement.destination, isNotNull);
-    expect(sim.movement.destination!.latitude, closeTo(24.8607, 0.0001));
-    expect(find.byType(AutopilotPanel), findsOneWidget);
+    // No pick mode exists, so a tap on the map stays inert.
     expect(find.text('Set destination'), findsNothing);
+    expect(find.text('Tap the map to set the destination'), findsNothing);
+
+    await tester.tap(find.text('Map (test placeholder)'));
+    await tester.pump();
+    expect(sim.movement.destination, isNull);
+    expect(find.byType(AutopilotPanel), findsNothing);
 
     await flushSnackbars(tester);
+    await disposeApp(tester);
+  });
+
+  testWidgets('controls without a road branch ignore presses and say why',
+      (tester) async {
+    await pumpApp(tester);
+    final sim = controllerOf(tester, find.byType(MapScreen));
+    final movement = sim.movement;
+
+    // No road in the test placeholder → all four stay available.
+    expect(movement.availableControls.value.length, 4);
+
+    // Simulate "no road branching to the left": the button dims (tooltip)
+    // and presses are ignored — the session never starts.
+    movement.availableControls.value = const {
+      Control.forward,
+      Control.backward,
+      Control.right,
+    };
+    await tester.pump();
+    expect(find.byTooltip('No road branching left'), findsOneWidget);
+
+    final leftButton = find.descendant(
+      of: find.byType(MovementControls),
+      matching: find.byIcon(Icons.arrow_back),
+    );
+    await tester.tap(leftButton);
+    await tester.pump();
+    expect(movement.leftPressed, isFalse);
+    expect(sim.mockActive, isFalse);
+
+    // Restore availability: the hint disappears again.
+    movement.availableControls.value = const {
+      Control.forward,
+      Control.backward,
+      Control.left,
+      Control.right,
+    };
+    await tester.pump();
+    expect(find.byTooltip('No road branching left'), findsNothing);
+
+    await flushSnackbars(tester);
+    await disposeApp(tester);
+  });
+
+  testWidgets('fix pill copies the coordinates to the clipboard',
+      (tester) async {
+    // Clipboard goes over the platform channel; answer it silently.
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') return null;
+      return null;
+    });
+    await pumpApp(tester);
+
+    await tester.tap(find.byTooltip('Copy coordinates'));
+    await tester.pump();
+    expect(find.textContaining('Coordinates copied'), findsOneWidget);
+
+    await flushSnackbars(tester);
+    await disposeApp(tester);
+  });
+
+  testWidgets('cam tab shows the stamp camera card', (tester) async {
+    await pumpApp(tester);
+
+    expect(find.byType(CameraScreen), findsNothing);
+    expect(find.text('Location stamp camera'), findsNothing);
+
+    await tapNav(tester, 'Cam');
+    await tester.pump();
+
+    expect(find.byType(CameraScreen), findsOneWidget);
+    expect(find.text('Location stamp camera'), findsOneWidget);
+    expect(find.text('Capture'), findsOneWidget);
+    expect(find.text('Current'), findsOneWidget);
+
+    await tapNav(tester, 'Map');
+    await tester.pump();
+    expect(find.text('Location stamp camera'), findsNothing);
+
     await disposeApp(tester);
   });
 

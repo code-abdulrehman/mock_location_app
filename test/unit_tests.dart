@@ -1,3 +1,6 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:mock_location_app/config/simulation_constants.dart';
@@ -6,6 +9,7 @@ import 'package:mock_location_app/models/road_segment.dart';
 import 'package:mock_location_app/models/simulated_location.dart';
 import 'package:mock_location_app/models/vehicle_config.dart';
 import 'package:mock_location_app/models/vehicle_type.dart';
+import 'package:mock_location_app/services/camera_stamp_composer.dart';
 import 'package:mock_location_app/services/road_matching_service.dart';
 
 RoadSegment segment(
@@ -30,6 +34,8 @@ RoadSegment segment(
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('publish interval (spec §12)', () {
     test('clamps to the hard-coded 500–10000 ms bounds', () {
       expect(SimulationConstants.clampPublishInterval(0), 500);
@@ -383,9 +389,9 @@ void main() {
       expect(engine.isMoving, isFalse);
     });
 
-    test('off-road the vehicle never invents a position (spec §7)', () {
-      // A (0, 0) fix is rejected by the road attach, so no position may be
-      // fabricated and the engine must report why it cannot drive.
+    test('(0,0) no-fix never invents a position or an error box', () {
+      // A (0, 0) fix is the "no GPS fix" sentinel: rejected by the road
+      // attach, no position fabricated — and (user request) NO status box.
       final engine = makeEngine(
         vehicleType: VehicleType.car,
         targetKmh: 50,
@@ -399,10 +405,55 @@ void main() {
       expect(engine.position, isNull);
       expect(engine.hasRoadEdge, isFalse);
       expect(engine.speedMps, 0);
-      expect(engine.statusMessage.value, isNotNull);
+      expect(engine.statusMessage.value, isNull);
       engine.release(Control.forward);
       engine.reset();
       expect(engine.statusMessage.value, isNull);
+    });
+
+    test('off-road the vehicle drives freely without a route (user request)',
+        () {
+      // No roads at all: driving must still move the vehicle by
+      // dead-reckoning on its heading — and no "Off road" box may appear.
+      final network = RoadNetwork();
+      var fix = SimulatedLocation(
+        latitude: 10,
+        longitude: 20,
+        speedMps: 0,
+        bearing: 90,
+        vehicleType: VehicleType.car,
+      );
+      final engine = MovementController(
+        network: network,
+        currentFix: () => fix,
+        emitFix: (next) => fix = next,
+        engineActive: () => true,
+        vehicle: () => VehicleType.car,
+        targetSpeedKmh: () => 36,
+        onArrived: (_) {},
+      );
+      engine.syncTo(fix);
+      engine.debugTick(0.1);
+      expect(engine.position, isNotNull);
+      expect(engine.hasRoadEdge, isFalse);
+      expect(engine.statusMessage.value, isNull);
+
+      engine.press(Control.forward);
+      final start = engine.position!;
+      for (var i = 0; i < 50; i++) {
+        engine.debugTick(0.1);
+      }
+      expect(engine.isMoving, isTrue);
+      expect(engine.hasRoadEdge, isFalse);
+      expect(engine.statusMessage.value, isNull);
+      final moved = haversineMeters(start, engine.position!);
+      expect(moved, greaterThan(1));
+      // Heading 90 = east: the emitted fix follows the free movement.
+      expect(fix.longitude, greaterThan(start.longitude));
+
+      engine.release(Control.forward);
+      engine.reset();
+      expect(engine.speedMps, 0);
     });
 
     test('destination tracking + manual override cancels autopilot', () {
@@ -413,6 +464,186 @@ void main() {
       engine.clearDestination();
       expect(engine.destination, isNull);
       engine.reset();
+    });
+  });
+
+  group('direction availability (spec §6)', () {
+    /// Builds an engine anchored to [segments] around the given fix so the
+    /// first tick projects onto the road and recomputes the enabled set.
+    MovementController engineOn(
+      List<RoadSegment> segments, {
+      required double latitude,
+      required double longitude,
+    }) {
+      final network = RoadNetwork();
+      network.graph.addSegments(segments);
+      var fix = SimulatedLocation(
+        latitude: latitude,
+        longitude: longitude,
+        speedMps: 0,
+        bearing: 0,
+        vehicleType: VehicleType.car,
+      );
+      return MovementController(
+        network: network,
+        currentFix: () => fix,
+        emitFix: (next) => fix = next,
+        engineActive: () => true,
+        vehicle: () => VehicleType.car,
+        targetSpeedKmh: () => 30,
+        onArrived: (_) {},
+      );
+    }
+
+    Set<Control> availableAfterFirstTick(MovementController engine) {
+      engine.debugTick(0.01);
+      return engine.availableControls.value;
+    }
+
+    test('everything stays enabled while no road is anchored', () {
+      final engine = engineOn(const [], latitude: 0, longitude: 0);
+      final controls = availableAfterFirstTick(engine);
+      expect(controls, containsAll(Control.values));
+      expect(engine.hasRoadEdge, isFalse);
+    });
+
+    test('a straight road with no junction disables the turn buttons', () {
+      final engine = engineOn([
+        segment(1, const [LatLng(0, 0), LatLng(0, 0.002)]),
+      ], latitude: 0, longitude: 0.0005);
+      final controls = availableAfterFirstTick(engine);
+      expect(controls, contains(Control.forward));
+      expect(controls, contains(Control.backward));
+      expect(controls, isNot(contains(Control.left)));
+      expect(controls, isNot(contains(Control.right)));
+
+      // Pressing a disabled direction is a no-op (never cancels autopilot
+      // or starts a session behind a button the UI refused to show).
+      engine.press(Control.left);
+      expect(engine.leftPressed, isFalse);
+    });
+
+    test('a junction enables the branches on every side', () {
+      final engine = engineOn([
+        segment(1, const [LatLng(0, 0), LatLng(0, 0.001), LatLng(0, 0.002)]),
+        segment(2, const [
+          LatLng(-0.001, 0.001),
+          LatLng(0, 0.001),
+          LatLng(0.001, 0.001),
+        ]),
+      ], latitude: 0, longitude: 0.0008);
+      final controls = availableAfterFirstTick(engine);
+      expect(controls, containsAll(Control.values));
+    });
+
+    test('a one-way street disables reversing for cars', () {
+      final engine = engineOn([
+        segment(1, const [LatLng(0, 0.001), LatLng(0, 0)],
+            tags: const {'highway': 'residential', 'oneway': 'yes'}),
+      ], latitude: 0, longitude: 0.0005);
+      final controls = availableAfterFirstTick(engine);
+      expect(controls, contains(Control.forward));
+      expect(controls, isNot(contains(Control.backward)));
+      expect(controls, isNot(contains(Control.left)));
+      expect(controls, isNot(contains(Control.right)));
+    });
+  });
+
+  group('route preview polyline (spec §10)', () {
+    RoadGraph buildJunction() {
+      final graph = RoadGraph();
+      graph.addSegments([
+        segment(1, const [LatLng(0, 0), LatLng(0, 0.001), LatLng(0, 0.002)]),
+        segment(2, const [
+          LatLng(-0.001, 0.001),
+          LatLng(0, 0.001),
+          LatLng(0.001, 0.001),
+        ]),
+      ]);
+      return graph;
+    }
+
+    test('single-edge plan yields the partial start and end points', () {
+      final plan = buildJunction().plan(
+        start: const LatLng(0, 0.0002),
+        goal: const LatLng(0, 0.0008),
+        vehicle: VehicleType.car,
+      );
+      expect(plan, isNotNull);
+      final line = planPolyline(plan!);
+      expect(line, hasLength(2));
+      // The fixture road runs east-west (along the longitude).
+      expect(line.first.longitude, closeTo(0.0002, 1e-6));
+      expect(line.last.longitude, closeTo(0.0008, 1e-6));
+      expect(line.first.latitude, closeTo(0, 1e-9));
+    });
+
+    test('multi-edge plan includes the junction vertex', () {
+      final plan = buildJunction().plan(
+        start: const LatLng(0, 0.0002),
+        goal: const LatLng(0.0005, 0.001),
+        vehicle: VehicleType.car,
+      );
+      expect(plan, isNotNull);
+      expect(plan!.edges, hasLength(2));
+      final line = planPolyline(plan);
+      expect(line, hasLength(3));
+      expect(line[1].latitude, closeTo(0, 1e-9));
+      expect(line[1].longitude, closeTo(0.001, 1e-9));
+      expect(line[2].latitude, closeTo(0.0005, 1e-6));
+      expect(line[2].longitude, closeTo(0.001, 1e-9));
+    });
+  });
+
+  group('camera stamp composer (Cam tab)', () {
+    const texts = (
+      latitudeText: 'lat  1.50000',
+      longitudeText: 'long  2.50000',
+      realLocationText: 'Real: 1.50000, 2.50000',
+      dateTimeText: '27 Sep 2026  · 12:00',
+    );
+
+    test('renders a stamped PNG over the dark fallback', () async {
+      final bytes = await composeStamp(
+        latitudeText: texts.latitudeText,
+        longitudeText: texts.longitudeText,
+        realLocationText: texts.realLocationText,
+        dateTimeText: texts.dateTimeText,
+      );
+      expect(bytes, isNotNull);
+      expect(bytes!.length, greaterThan(1000));
+
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      expect(frame.image.width, 720);
+      expect(frame.image.height, 1080);
+    });
+
+    test('attaches the map thumbnail when provided', () async {
+      final recorder = ui.PictureRecorder();
+      Canvas(recorder, const Rect.fromLTWH(0, 0, 64, 48)).drawRect(
+        const Rect.fromLTWH(0, 0, 64, 48),
+        Paint()..color = Colors.blue,
+      );
+      final mapImage = await recorder.endRecording().toImage(64, 48);
+      final mapPng =
+          (await mapImage.toByteData(format: ui.ImageByteFormat.png))!
+              .buffer
+              .asUint8List();
+
+      final bytes = await composeStamp(
+        mapImage: mapPng,
+        latitudeText: texts.latitudeText,
+        longitudeText: texts.longitudeText,
+        realLocationText: texts.realLocationText,
+        dateTimeText: texts.dateTimeText,
+      );
+      expect(bytes, isNotNull);
+
+      final codec = await ui.instantiateImageCodec(bytes!);
+      final frame = await codec.getNextFrame();
+      expect(frame.image.width, 720);
+      expect(frame.image.height, 1080);
     });
   });
 }

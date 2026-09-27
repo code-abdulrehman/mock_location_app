@@ -27,13 +27,6 @@ class SimulationStatus extends StatelessWidget {
         SimulationState.stopping => 'STOPPING…',
       };
 
-  Future<void> _showError(BuildContext context, String message) async {
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), backgroundColor: Colors.red.shade700),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final sim = context.watch<SimulationController>();
@@ -74,8 +67,8 @@ class SimulationStatus extends StatelessWidget {
                 onTap: () async {
                   final sim = context.read<SimulationController>();
                   final result = await sim.ensureSession();
-                  if (!result.success && result.message != null && context.mounted) {
-                    await _showError(context, result.message!);
+                  if (!result.success && result.message != null) {
+                    sim.showToast(result.message!, error: true);
                   }
                 },
               ),
@@ -94,10 +87,8 @@ class SimulationStatus extends StatelessWidget {
                 onTap: () async {
                   final sim = context.read<SimulationController>();
                   final result = await sim.stop();
-                  if (!result.success &&
-                      result.message != null &&
-                      context.mounted) {
-                    await _showError(context, result.message!);
+                  if (!result.success && result.message != null) {
+                    sim.showToast(result.message!, error: true);
                   }
                 },
               ),

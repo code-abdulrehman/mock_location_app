@@ -2,20 +2,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../config/simulation_constants.dart';
 import '../controllers/simulation_controller.dart';
 import '../models/app_toast.dart';
 import '../models/simulated_location.dart';
 import '../widgets/simulation_status.dart';
+import 'camera_screen.dart';
 import 'location_screen.dart';
 import 'map_screen.dart';
 import 'settings_screen.dart';
 
-/// Three-tab shell: [Location Override | Map | Settings].
+/// Four-tab shell: [Location Override | Map | Cam | Settings].
 ///
 /// - The Map tab opens first (default index 1).
 /// - IndexedStack keeps every tab's state alive while switching (spec §8).
 /// - The status strip above the NavigationBar renders the SAME status/action
-///   UI on all three tabs, so Start/Pause/Stop and the RUNNING state are
+///   UI on all tabs, so Start/Pause/Stop and the RUNNING state are
 ///   always visible and reachable.
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
@@ -27,6 +29,7 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   /// Map is the default tab.
   static const int _mapTab = 1;
+  static const int _cameraTab = 2;
 
   int _index = _mapTab;
 
@@ -36,8 +39,10 @@ class _HomeShellState extends State<HomeShell> {
     final isLandscape =
         MediaQuery.orientationOf(context) == Orientation.landscape;
     // The RUNNING/Pause/Stop strip only appears while the autopilot drives
-    // (spec: status line in autopilot mode only).
-    final showStrip = sim.movement.autopilotActive;
+    // (spec: status line in autopilot mode only) — and the autopilot options
+    // are hidden for now (autopilotEnabled = false), so it never shows.
+    final showStrip =
+        SimulationConstants.autopilotEnabled && sim.movement.autopilotActive;
 
     final navigationBar = NavigationBar(
       selectedIndex: _index,
@@ -54,6 +59,11 @@ class _HomeShellState extends State<HomeShell> {
           label: 'Map',
         ),
         NavigationDestination(
+          icon: Icon(Icons.photo_camera_outlined),
+          selectedIcon: Icon(Icons.photo_camera),
+          label: 'Cam',
+        ),
+        NavigationDestination(
           icon: Icon(Icons.settings_outlined),
           selectedIcon: Icon(Icons.settings),
           label: 'Settings',
@@ -63,10 +73,11 @@ class _HomeShellState extends State<HomeShell> {
 
     final stack = IndexedStack(
       index: _index,
-      children: const [
-        LocationScreen(),
-        MapScreen(),
-        SettingsScreen(),
+      children: [
+        const LocationScreen(),
+        const MapScreen(),
+        CameraScreen(visible: _index == _cameraTab),
+        const SettingsScreen(),
       ],
     );
 

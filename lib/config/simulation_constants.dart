@@ -109,6 +109,15 @@ class SimulationConstants {
   /// Autopilot stops (and notifies) within this radius of the destination.
   static const double arrivalRadiusMeters = 10;
 
+  /// Autopilot options are hidden for now (long-press pin, Set destination
+  /// bar, coordinate dialog, Start panel, status strip, route preview) —
+  /// we cannot support autopilot in this build. The feature code is kept,
+  /// only gated behind this switch; flip to true to bring the options back.
+  ///
+  /// Deliberately `static final` (not `const`) so the analyzer keeps the
+  /// gated paths visible instead of reporting them as dead code.
+  static final bool autopilotEnabled = false;
+
   // ------------------------------------------------------------ publish data
 
   /// Horizontal accuracy reported with every simulated fix (spec §9).

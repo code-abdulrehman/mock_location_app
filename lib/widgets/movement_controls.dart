@@ -8,6 +8,10 @@ import '../models/simulation_state.dart';
 /// Game-style directional controls (spec §6): LEFT/RIGHT on the left side,
 /// FWD/BACK on the right side. Press-and-hold semantics via raw pointer
 /// events so a finger drag off the button releases cleanly.
+///
+/// Directions without a usable road right now (no branch to the left, no
+/// road to reverse onto, …) render dimmed and ignore presses — the set is
+/// supplied by [MovementController.availableControls].
 class MovementControls extends StatelessWidget {
   const MovementControls({super.key});
 
@@ -16,6 +20,7 @@ class MovementControls extends StatelessWidget {
     Control control,
   ) async {
     final sim = context.read<SimulationController>();
+    if (!sim.movement.availableControls.value.contains(control)) return;
     if (sim.state == SimulationState.starting ||
         sim.state == SimulationState.stopping) {
       return;
@@ -29,13 +34,8 @@ class MovementControls extends StatelessWidget {
       final result = await sim.ensureSession();
       if (!result.success) {
         sim.movement.release(control);
-        if (result.message != null && context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(result.message!),
-              backgroundColor: Colors.red.shade700,
-            ),
-          );
+        if (result.message != null) {
+          sim.showToast(result.message!, error: true);
         }
       }
     }
@@ -52,53 +52,66 @@ class MovementControls extends StatelessWidget {
     final sim = context.watch<SimulationController>();
     final movement = sim.movement;
 
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: [
-        // Left cluster: turn left / turn right.
-        Row(
-          mainAxisSize: MainAxisSize.min,
+    return ValueListenableBuilder<Set<Control>>(
+      valueListenable: movement.availableControls,
+      builder: (context, available, _) {
+        return Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            _HoldButton(
-              icon: Icons.arrow_back,
-              label: 'LEFT',
-              active: movement.leftPressed,
-              onDown: () => _handleDown(context, Control.left),
-              onUp: () => _handleUp(context, Control.left),
+            // Left cluster: turn left / turn right.
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _HoldButton(
+                  icon: Icons.arrow_back,
+                  label: 'LEFT',
+                  active: movement.leftPressed,
+                  enabled: available.contains(Control.left),
+                  disabledHint: 'No road branching left',
+                  onDown: () => _handleDown(context, Control.left),
+                  onUp: () => _handleUp(context, Control.left),
+                ),
+                const SizedBox(width: 10),
+                _HoldButton(
+                  icon: Icons.arrow_forward,
+                  label: 'RIGHT',
+                  active: movement.rightPressed,
+                  enabled: available.contains(Control.right),
+                  disabledHint: 'No road branching right',
+                  onDown: () => _handleDown(context, Control.right),
+                  onUp: () => _handleUp(context, Control.right),
+                ),
+              ],
             ),
-            const SizedBox(width: 10),
-            _HoldButton(
-              icon: Icons.arrow_forward,
-              label: 'RIGHT',
-              active: movement.rightPressed,
-              onDown: () => _handleDown(context, Control.right),
-              onUp: () => _handleUp(context, Control.right),
+            // Right cluster: forward / backward.
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _HoldButton(
+                  icon: Icons.arrow_upward,
+                  label: 'FWD',
+                  active: movement.forwardPressed,
+                  enabled: available.contains(Control.forward),
+                  disabledHint: 'No road ahead',
+                  onDown: () => _handleDown(context, Control.forward),
+                  onUp: () => _handleUp(context, Control.forward),
+                ),
+                const SizedBox(height: 10),
+                _HoldButton(
+                  icon: Icons.arrow_downward,
+                  label: 'BACK',
+                  active: movement.backwardPressed,
+                  enabled: available.contains(Control.backward),
+                  disabledHint: 'Cannot reverse here',
+                  onDown: () => _handleDown(context, Control.backward),
+                  onUp: () => _handleUp(context, Control.backward),
+                ),
+              ],
             ),
           ],
-        ),
-        // Right cluster: forward / backward.
-        Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _HoldButton(
-              icon: Icons.arrow_upward,
-              label: 'FWD',
-              active: movement.forwardPressed,
-              onDown: () => _handleDown(context, Control.forward),
-              onUp: () => _handleUp(context, Control.forward),
-            ),
-            const SizedBox(height: 10),
-            _HoldButton(
-              icon: Icons.arrow_downward,
-              label: 'BACK',
-              active: movement.backwardPressed,
-              onDown: () => _handleDown(context, Control.backward),
-              onUp: () => _handleUp(context, Control.backward),
-            ),
-          ],
-        ),
-      ],
+        );
+      },
     );
   }
 }
@@ -108,6 +121,8 @@ class _HoldButton extends StatefulWidget {
     required this.icon,
     required this.label,
     required this.active,
+    required this.enabled,
+    required this.disabledHint,
     required this.onDown,
     required this.onUp,
   });
@@ -115,6 +130,8 @@ class _HoldButton extends StatefulWidget {
   final IconData icon;
   final String label;
   final bool active;
+  final bool enabled;
+  final String disabledHint;
   final VoidCallback onDown;
   final VoidCallback onUp;
 
@@ -125,9 +142,10 @@ class _HoldButton extends StatefulWidget {
 class _HoldButtonState extends State<_HoldButton> {
   bool _pointerDown = false;
 
-  bool get _pressed => _pointerDown || widget.active;
+  bool get _pressed => widget.enabled && (_pointerDown || widget.active);
 
   void _down(PointerDownEvent event) {
+    if (!widget.enabled) return;
     setState(() => _pointerDown = true);
     widget.onDown();
   }
@@ -140,13 +158,13 @@ class _HoldButtonState extends State<_HoldButton> {
 
   @override
   Widget build(BuildContext context) {
-    return Listener(
+    Widget button = Listener(
       onPointerDown: _down,
       onPointerUp: _up,
       onPointerCancel: _up,
       child: AnimatedOpacity(
         duration: const Duration(milliseconds: 80),
-        opacity: _pressed ? 1 : 0.75,
+        opacity: widget.enabled ? (_pressed ? 1 : 0.75) : 0.3,
         child: AnimatedScale(
           duration: const Duration(milliseconds: 80),
           scale: _pressed ? 1.08 : 1,
@@ -179,5 +197,9 @@ class _HoldButtonState extends State<_HoldButton> {
         ),
       ),
     );
+    if (!widget.enabled) {
+      button = Tooltip(message: widget.disabledHint, child: button);
+    }
+    return button;
   }
 }

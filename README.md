@@ -1,17 +1,50 @@
 # Mock Location Tester
 
-A minimal Flutter + native Android (Kotlin) application for testing mock
-locations on a developer-controlled device.
+A Flutter + native Android (Kotlin) application for testing mock locations on a
+developer-controlled device.
 
-The UI is a single screen that shows the device's current coordinates, lets you
-enter a custom latitude/longitude and injects those coordinates into Android's
-mock location framework through a native foreground service.
+**Phase 1** is a single screen that shows the device's current coordinates, lets
+you enter a custom latitude/longitude and injects those coordinates into
+Android's mock location framework through a native foreground service.
+
+**Phase 2** turns it into an interactive GPS movement simulator: a three-tab
+shell (Override | Map | Settings), an interactive 3D map (MapLibre +
+OpenFreeMap), five vehicles, hold-style directional controls, road-constrained
+movement driven by the OpenStreetMap road graph (Overpass), and an autopilot
+with arrival notifications — all feeding the same native mock service.
 
 > Only use this on devices you own or control. It does **not** bypass any
 > Android security restriction: Android requires you to explicitly select the
 > app as the mock location app in Developer Options.
 
 ## Features
+
+### Phase 2 — GPS movement simulator
+
+- Three-tab shell (Override | Map | Settings); the **Map** tab opens first and
+  the shell hides entirely in landscape (a back button returns to portrait)
+- Interactive 3D map with free OpenFreeMap styles (`liberty` / `positron` /
+  `dark`) — no API key, no usage limits
+- Five vehicles (walking, bicycle, motorcycle, car, bus) with fixed per-vehicle
+  speed ranges and realistic acceleration; the selector is an icon-only toggle
+  that expands an icons-only list
+- Hold-style controls (LEFT/RIGHT left, FWD/BACK right) with press-and-hold
+  semantics; first press auto-starts the full session
+- Road-constrained movement: Overpass road graph + A\* routing, on-road
+  snapping; off-road positions are never invented (spec §7)
+- Destination via long-press, plain tap in **pick-on-map** mode, or a typed
+  latitude/longitude form; autopilot drives to it and shows distance/ETA
+- Arrival: top toast + native notification (tap opens the app)
+- Toasts are anchored to the screen top — stacked vertically in portrait,
+  laid out horizontally in landscape
+- Camera follow with auto bearing while moving; **Recenter** re-fetches the
+  device fix and centers the camera on it
+- Default position = the user's real device location (mock fixes only once a
+  session runs); Settings → **Reset location** snaps back to the real fix
+- Settings: publish interval, target speed (bounded slider), map style,
+  camera follow, arrival notifications, toast toggle, permission management
+
+### Phase 1 — manual override
 
 - Single screen: current location, permission status, mock status
 - Latitude / longitude inputs with `-90..90` / `-180..180` validation
@@ -37,15 +70,36 @@ mock location framework through a native foreground service.
 
 ```
 lib/
-  main.dart
+  main.dart                      # provider entry point
   screens/
-    location_screen.dart
+    home_shell.dart              # 3-tab shell + top toast overlay
+    location_screen.dart         # Phase 1 Override tab
+    map_screen.dart              # Phase 2 3D map tab (projection, pick mode)
+    settings_screen.dart         # Settings tab
+    map_service.dart             # OpenFreeMap styles + default camera
+  controllers/
+    simulation_controller.dart   # shared state machine (spec §8)
+    movement_controller.dart     # engine + autopilot (spec §6)
+  models/
+    simulated_location.dart, vehicle_type.dart, vehicle_config.dart,
+    simulation_state.dart, app_toast.dart
   services/
     location_service.dart        # MethodChannel wrapper
     permission_service.dart      # runtime permission flow
+    road_matching_service.dart   # OSM graph + A* + on-road snapping
+    routing_service.dart         # Overpass route fetch (spec §7)
+    simulation_service.dart      # fix publish loop (spec §10)
+  widgets/
+    simulation_status.dart, vehicle_selector.dart, movement_controls.dart,
+    autopilot_panel.dart, vehicle_marker.dart
+  config/simulation_constants.dart
+test/
+  widget_test.dart               # Phase 1 tab tests
+  app_shell_test.dart            # Phase 2 shell/map/settings tests
+  unit_tests.dart                # pure Dart tests (run explicitly, see below)
 android/app/src/main/kotlin/com/example/mock_location_app/
-  MainActivity.kt                # MethodChannel handlers
-  MockLocationManager.kt         # test provider + 1s publish loop
+  MainActivity.kt                # MethodChannel handlers + arrival notification
+  MockLocationManager.kt         # test provider + publish loop
   MockLocationService.kt         # foreground service + notification
 android/app/src/main/AndroidManifest.xml
 ```
@@ -63,6 +117,9 @@ Channel name: `com.example.location_override/location`
 | `getMockLocationStatus` | – | `bool` |
 | `isMockLocationAppSelected` | – | `bool` |
 | `openDeveloperSettings` | – | `bool` |
+| `startMockLocation` / `updateMockLocation` | full fix map (`latitude`, `longitude`, `speedMps`, `bearing`, `altitude`, `accuracy`, …) | `true` or `PlatformException` |
+| `setLocationUpdateInterval` | `milliseconds` (500..10000) | `true` |
+| `showArrivalNotification` | `title`, `body` (tap opens the app) | `true` |
 
 Error codes: `PERMISSION_DENIED`, `MOCK_APP_NOT_SELECTED`, `INVALID_ARGUMENT`,
 `LOCATION_UNAVAILABLE`, `SERVICE_ERROR`, `BUSY`.
@@ -84,8 +141,9 @@ The app shows `Mock Location App: NOT SELECTED` and an
 ```bash
 # from the project root
 flutter pub get
-flutter analyze
-flutter test
+flutter analyze              # must report 0 issues
+flutter test                 # widget tests (test/*_test.dart)
+flutter test test/unit_tests.dart   # pure Dart unit tests (not auto-picked)
 
 # debug APK
 flutter build apk --debug
@@ -106,6 +164,24 @@ flutter build apk --release
 ```
 
 ## Testing checklist
+
+### Phase 2
+
+| Scenario | Expected result |
+| --- | --- |
+| First launch | Map tab opens; camera centers on the real device fix; vehicle marker at the fix |
+| Rotate to landscape | Tab bar disappears (full-screen map); back button returns to portrait |
+| Tap **Set destination** | Pick mode: a plain tap on the map stores the destination, panel + top toast appear |
+| Keyboard icon next to it | Coordinate form with `-90..90` / `-180..180` validation |
+| Long-press the map | Destination dropped at the pressed point |
+| Vehicle toggle (top-left) | Icons-only list expands/collapses; selecting keeps the list for re-selection |
+| Hold FWD | Session auto-starts; vehicle accelerates per vehicle limits; camera follows with bearing |
+| Drag the map | Camera follow suspends; **Recenter** re-enables it and re-centers on the device fix |
+| Start autopilot without road data | Status banner + red top toast: refused (no off-road driving) |
+| Settings → Reset location | Fix snaps back to the real position; running session re-syncs in place |
+| Arrival | Green top toast + notification; tapping the notification opens the app |
+
+### Phase 1
 
 | Scenario | Expected result |
 | --- | --- |

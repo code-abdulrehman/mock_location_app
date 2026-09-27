@@ -53,6 +53,20 @@ class MovementController {
   bool leftPressed = false;
   bool rightPressed = false;
 
+  /// Controls that have a usable road direction right now: forward/backward
+  /// need drivable road under/ahead of the vehicle, left/right need a road
+  /// branching at the next junction (spec §6: no road, no movement — the
+  /// UI greys the button out instead of failing silently). With no road
+  /// anchored yet (data still loading, off-road) everything stays enabled
+  /// so the driver is never locked out.
+  final ValueNotifier<Set<Control>> availableControls =
+      ValueNotifier<Set<Control>>(const {
+    Control.forward,
+    Control.backward,
+    Control.left,
+    Control.right,
+  });
+
   // ---------------------------------------------------------------- movement
   HalfEdge? _edge;
   double _t = 0;
@@ -72,7 +86,9 @@ class MovementController {
   int _pathIndex = 0;
   double _endT = 1;
 
-  /// Human-readable status for overlays: loading / off-road / errors.
+  /// Human-readable status for overlays: loading / autopilot errors.
+  /// Never set for ordinary off-road driving — the user may drive freely
+  /// without a route and no error box should appear (user request).
   final ValueNotifier<String?> statusMessage = ValueNotifier<String?>(null);
 
   // ------------------------------------------------------------------ state
@@ -123,11 +139,13 @@ class MovementController {
     leftPressed = false;
     rightPressed = false;
     statusMessage.value = null;
+    _recomputeAvailableControls();
   }
 
   // ----------------------------------------------------------------- input
 
   void press(Control control) {
+    if (!availableControls.value.contains(control)) return;
     switch (control) {
       case Control.forward:
         forwardPressed = true;
@@ -164,6 +182,52 @@ class MovementController {
     rightPressed = false;
   }
 
+  /// Recomputes [availableControls] from the anchored road. Only publishes
+  /// when the set actually changed so widgets are not rebuilt every tick.
+  void _recomputeAvailableControls() {
+    const all = {
+      Control.forward,
+      Control.backward,
+      Control.left,
+      Control.right,
+    };
+    final edge = _edge;
+    Set<Control> next;
+    if (edge == null) {
+      next = all;
+    } else {
+      final vehicleType = vehicle();
+      // Exits at the end of the current segment (the only place a turn can
+      // happen), minus the U-turn back where we came from.
+      final options = network.graph
+          .outgoingFrom(edge.toKey, vehicleType)
+          .where((e) =>
+              !(identical(e.segment, edge.segment) &&
+                  e.fromIdx == edge.toIdx &&
+                  e.toIdx == edge.fromIdx))
+          .toList();
+      final bearing = edge.bearingDeg;
+      final onSegment = _t < 1 - 1e-9;
+      next = {
+        if (onSegment ||
+            options.any((e) =>
+                classifyTurn(bearing, e.bearingDeg) == TurnDirection.forward))
+          Control.forward,
+        if (_committedBackward || edge.reverse.usableBy(vehicleType))
+          Control.backward,
+        if (options.any((e) =>
+            classifyTurn(bearing, e.bearingDeg) == TurnDirection.left))
+          Control.left,
+        if (options.any((e) =>
+            classifyTurn(bearing, e.bearingDeg) == TurnDirection.right))
+          Control.right,
+      };
+    }
+    final current = availableControls.value;
+    if (current.length == next.length && current.containsAll(next)) return;
+    availableControls.value = next;
+  }
+
   // ----------------------------------------------------------------- sync
 
   /// Re-anchors the vehicle to a (possibly new) fix: exact coordinates are
@@ -188,14 +252,10 @@ class MovementController {
       heading = projection.edge.bearingDeg;
       statusMessage.value = null;
     } else {
-      statusMessage.value = _offRoadStatus();
+      // Off-road is a normal state now: no error box, just drive freely.
+      statusMessage.value = null;
     }
-  }
-
-  String _offRoadStatus() {
-    if (network.isLoading) return 'Loading road data…';
-    if (network.lastError != null) return 'Road data unavailable';
-    return 'Off road — move to a road to start driving';
+    _recomputeAvailableControls();
   }
 
   /// The allowed road set changed (vehicle switch): re-project in place,
@@ -216,8 +276,9 @@ class MovementController {
       statusMessage.value = null;
     } else {
       _edge = null;
-      statusMessage.value = _offRoadStatus();
+      statusMessage.value = null;
     }
+    _recomputeAvailableControls();
   }
 
   // -------------------------------------------------------------- autopilot
@@ -282,6 +343,7 @@ class MovementController {
     position = projected;
     heading = _edge!.bearingDeg;
     statusMessage.value = 'Driving to destination…';
+    _recomputeAvailableControls();
     startTicker();
     return true;
   }
@@ -308,9 +370,9 @@ class MovementController {
     if (_edge == null) {
       _tryAttachToRoad(vehicleType);
       if (_edge == null) {
-        speedMps = 0;
-        statusMessage.value ??= _offRoadStatus();
-        _emitCurrent();
+        // No road: the driver still moves (dead-reckoning on the current
+        // heading) — free driving without any route, no error box.
+        _freeTick(dt);
         return;
       }
     }
@@ -419,6 +481,70 @@ class MovementController {
     _emitCurrent();
   }
 
+  /// No road anchor (empty graph or further than the snap radius): the
+  /// vehicle drives by dead-reckoning on its current heading so the user can
+  /// move anywhere without a route (user request: free off-road driving).
+  /// Every tick still tries `_tryAttachToRoad` first, so a road that comes
+  /// back into range re-anchors the vehicle automatically and normal
+  /// road-constrained driving resumes from the snapped position.
+  void _freeTick(double dt) {
+    final origin = position;
+    // A (0, 0) fix is the "no GPS fix" sentinel: never invent a position.
+    if (origin == null ||
+        (origin.latitude == 0 && origin.longitude == 0)) {
+      speedMps = 0;
+      _recomputeAvailableControls();
+      return;
+    }
+
+    final anyDrive = forwardPressed || backwardPressed;
+    final goingBackward = backwardPressed && !forwardPressed;
+    final baseSpeed = targetSpeedKmh() / 3.6;
+    final target = !anyDrive
+        ? 0.0
+        : (goingBackward
+            ? baseSpeed * SimulationConstants.backwardSpeedFactor
+            : baseSpeed);
+    _applySpeed(dt, target);
+
+    if (!isMoving && !anyDrive) {
+      // Standing: steering rotates in place (same feel as on a road).
+      if (leftPressed != rightPressed) {
+        heading = (heading +
+                (rightPressed ? 1 : -1) * stationaryTurnRateDegrees * dt) %
+            360;
+        if (heading < 0) heading += 360;
+      }
+      _emitCurrent();
+      return;
+    }
+
+    if (isMoving) {
+      // Steering while rolling curves the free trajectory.
+      if (leftPressed != rightPressed) {
+        heading = (heading +
+                (rightPressed ? 1 : -1) * stationaryTurnRateDegrees * dt) %
+            360;
+        if (heading < 0) heading += 360;
+      }
+      final bearing = (goingBackward ? heading + 180 : heading) % 360;
+      final radians = bearing * math.pi / 180;
+      final meters = speedMps * dt;
+      final latDeg = meters * math.cos(radians) / 110540.0;
+      final cosLat =
+          math.max(math.cos(origin.latitude * math.pi / 180), 1e-6);
+      final lonDeg = meters * math.sin(radians) / (111320.0 * cosLat);
+      position = LatLng(
+        origin.latitude + latDeg,
+        origin.longitude + lonDeg,
+      );
+    }
+
+    // A stale turn picked up off-road must not fire when a road re-attaches.
+    _pendingTurn = null;
+    _emitCurrent();
+  }
+
   void _applySpeed(double dt, double target) {
     final vehicleType = vehicle();
     if (target > speedMps) {
@@ -507,6 +633,7 @@ class MovementController {
   }
 
   void _emitCurrent() {
+    _recomputeAvailableControls();
     final pos = position;
     if (pos == null) return;
     emitFix(SimulatedLocation(

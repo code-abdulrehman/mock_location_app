@@ -3,11 +3,16 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:provider/provider.dart';
 
+import '../config/simulation_constants.dart';
 import '../controllers/simulation_controller.dart';
+import '../models/simulated_location.dart';
+import '../models/vehicle_type.dart';
 import '../services/map_service.dart';
+import '../services/road_matching_service.dart';
 import '../widgets/autopilot_panel.dart';
 import '../widgets/movement_controls.dart';
 import '../widgets/vehicle_marker.dart';
@@ -18,7 +23,8 @@ import '../widgets/vehicle_selector.dart';
 /// - OpenFreeMap styles (free, no API key), 3D via the liberty style.
 /// - Pointer-down on the map suspends camera follow; the camera re-engages
 ///   on Recenter / Start Autopilot.
-/// - Long-press drops a destination pin for the autopilot.
+/// - Long-press drops a destination pin for the autopilot (only while
+///   SimulationConstants.autopilotEnabled; hidden for now).
 /// - Vehicle + destination markers are drawn by projecting geo coordinates
 ///   to screen space every 80 ms (no platform markers needed).
 /// - Movement controls can be collapsed for a clean map view.
@@ -50,12 +56,19 @@ class _MapScreenState extends State<MapScreen> {
   bool _pickingDestination = false;
   bool _projectQueued = false;
 
+  // Route preview: the planned polyline current-position -> destination,
+  // drawn automatically whenever the destination or position changes.
+  Line? _routeLine;
+  Timer? _routeDebounce;
+  VehicleType? _routeVehicle;
+
   @override
   void initState() {
     super.initState();
     _sim = context.read<SimulationController>();
     _sim.arrivalMessage.addListener(_onArrival);
     _sim.fix.addListener(_onFixChanged);
+    _routeVehicle = _sim.vehicleType;
     _lastCamera = _initialCamera();
   }
 
@@ -64,6 +77,7 @@ class _MapScreenState extends State<MapScreen> {
     _sim.arrivalMessage.removeListener(_onArrival);
     _sim.fix.removeListener(_onFixChanged);
     _projectionTimer?.cancel();
+    _routeDebounce?.cancel();
     super.dispose();
   }
 
@@ -71,6 +85,7 @@ class _MapScreenState extends State<MapScreen> {
   /// immediately instead of waiting for the next 80 ms timer frame, so the
   /// vehicle visibly moves in real time.
   void _onFixChanged() {
+    _scheduleRoutePreview();
     if (_projectQueued || _controller == null) return;
     _projectQueued = true;
     Future.microtask(() async {
@@ -210,26 +225,46 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   Future<void> _recenter() async {
-    // Ask the device for a fresh fix so "my location" centers the user's
-    // real position even before any simulation has started (while a mock
-    // session runs, mapCenter is the live vehicle position instead).
-    await _sim.fetchRealLocation();
+    // The marker, this camera animation and the 80 ms follow loop must all
+    // target the SAME point. Previously the button animated to `mapCenter`
+    // (the real GPS fix while no mock session runs) while the follow loop
+    // dragged the camera to `_sim.current` — the two camera operations
+    // fought each other and the current-position marker ended up stranded
+    // in a corner behind the movement controls ("my location" button
+    // appeared broken).
+    if (!_sim.mockActive) {
+      // No mock session: snap the local fix to a freshly fetched real
+      // location so `_sim.current` (what the marker draws) is the single
+      // source of truth.
+      final result = await _sim.resetLocation();
+      if (!result.success && _sim.showToasts) {
+        _sim.showToast(
+          result.message ?? 'Device location unavailable',
+          error: true,
+        );
+      }
+    } else {
+      // The live vehicle fix IS the current location while mocking.
+      await _sim.fetchRealLocation();
+    }
     _sim.setCameraFollow(true);
-    final center = _sim.mapCenter;
+    final marker = _sim.current;
+    final hasMarker = marker.latitude != 0 || marker.longitude != 0;
+    final target = hasMarker ? marker : _sim.mapCenter;
     // Pre-seed the follow target so the 80 ms projection loop does not
     // immediately fight the running animation.
-    _followed = LatLng(center.latitude, center.longitude);
-    _followedBearing = center.bearing;
+    _followed = LatLng(target.latitude, target.longitude);
+    _followedBearing = target.bearing;
     final map = _controller;
     if (map == null) return;
     try {
       await map.animateCamera(
         CameraUpdate.newCameraPosition(
           CameraPosition(
-            target: LatLng(center.latitude, center.longitude),
+            target: LatLng(target.latitude, target.longitude),
             zoom: 16.5,
             tilt: 50,
-            bearing: center.bearing,
+            bearing: target.bearing,
           ),
         ),
       );
@@ -239,8 +274,10 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   /// Explicit destination entry (spec §10): a form for users who prefer
-  /// typed coordinates over long-pressing the map.
+  /// typed coordinates over long-pressing the map. Hidden while autopilot
+  /// is disabled (SimulationConstants.autopilotEnabled = false).
   Future<void> _openDestinationForm() async {
+    if (!SimulationConstants.autopilotEnabled) return;
     if (!mounted) return;
     final preset = _sim.mapCenter;
     final destination = await showDialog<LatLng>(
@@ -256,19 +293,25 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   void _onMapLongClick(math.Point<double> _, LatLng latLng) {
+    // Long-press only drops an autopilot destination; inert while the
+    // autopilot options are hidden.
+    if (!SimulationConstants.autopilotEnabled) return;
     _confirmDestination(latLng);
   }
 
   /// Single tap only acts in pick mode: it drops the pin at the tapped
   /// spot and the location is stored behind the scenes (spec §10).
   void _onMapTapped(math.Point<double> _, LatLng latLng) {
+    if (!SimulationConstants.autopilotEnabled) return;
     if (!_pickingDestination) return;
     _confirmDestination(latLng);
   }
 
   void _confirmDestination(LatLng destination) {
+    if (!SimulationConstants.autopilotEnabled) return;
     _sim.movement.setDestination(destination);
     _sim.refresh();
+    _scheduleRoutePreview();
     if (_pickingDestination) {
       setState(() => _pickingDestination = false);
     }
@@ -279,6 +322,78 @@ class _MapScreenState extends State<MapScreen> {
     }
   }
 
+  // ---------------------------------------------------------- route preview
+
+  /// Debounces re-planning so fix updates while driving do not run an A*
+  /// search per tick. Skipped entirely in widget tests (no map controller)
+  /// and while the autopilot options are hidden.
+  void _scheduleRoutePreview() {
+    if (!SimulationConstants.autopilotEnabled) return;
+    if (_inFlutterTest) return;
+    _routeDebounce?.cancel();
+    _routeDebounce = Timer(const Duration(milliseconds: 400), () {
+      if (!mounted) return;
+      unawaited(_refreshRoutePreview());
+    });
+  }
+
+  Future<void> _clearRouteLine() async {
+    final line = _routeLine;
+    _routeLine = null;
+    final map = _controller;
+    if (line == null || map == null) return;
+    try {
+      await map.removeLine(line);
+    } catch (_) {
+      // Map may be disposing.
+    }
+  }
+
+  /// Draws the road path from the current position to the destination
+  /// (spec: route preview — same graph A* the autopilot drives).
+  Future<void> _refreshRoutePreview() async {
+    final map = _controller;
+    if (map == null) return;
+    final movement = _sim.movement;
+    final destination = movement.destination;
+    if (destination == null) {
+      await _clearRouteLine();
+      return;
+    }
+    // While the autopilot drives, keep the line that was planned — only
+    // draw once if it is missing (Start pressed straight after picking).
+    if (movement.autopilotActive && _routeLine != null) return;
+    await _clearRouteLine();
+
+    final center = _sim.mapCenter;
+    final origin = movement.position ??
+        LatLng(center.latitude, center.longitude);
+    const pad = SimulationConstants.roadCellDegrees * 0.5;
+    try {
+      await _sim.roadNetwork.ensureCellsInBounds(
+        south: math.min(origin.latitude, destination.latitude) - pad,
+        west: math.min(origin.longitude, destination.longitude) - pad,
+        north: math.max(origin.latitude, destination.latitude) + pad,
+        east: math.max(origin.longitude, destination.longitude) + pad,
+      );
+      final plan = _sim.roadNetwork.graph.plan(
+        start: origin,
+        goal: destination,
+        vehicle: _sim.vehicleType,
+      );
+      if (plan == null) return;
+      _routeLine = await map.addLine(LineOptions(
+        geometry: planPolyline(plan),
+        lineColor: '#7C4DFF',
+        lineWidth: 5,
+        lineOpacity: 0.85,
+        lineJoin: 'round',
+      ));
+    } catch (_) {
+      // Style not ready / map disposing: the panel still shows the route.
+    }
+  }
+
   // ------------------------------------------------------------------ build
 
   @override
@@ -286,11 +401,21 @@ class _MapScreenState extends State<MapScreen> {
     final sim = context.watch<SimulationController>();
     final movement = sim.movement;
     final hasDestination = movement.destination != null;
+    final driving = movement.autopilotActive;
 
     final styleUrl = MapService.styleUrl(sim.mapStyle);
     if (_controller != null && _styleUrl != styleUrl) {
       _styleUrl = styleUrl;
       unawaited(_controller!.setStyle(styleUrl));
+      // Style reloads drop annotations: redraw the route preview.
+      _scheduleRoutePreview();
+    }
+    if (_routeVehicle != sim.vehicleType) {
+      _routeVehicle = sim.vehicleType;
+      _scheduleRoutePreview();
+    }
+    if (!hasDestination && _routeLine != null) {
+      unawaited(_clearRouteLine());
     }
 
     return Scaffold(
@@ -325,15 +450,24 @@ class _MapScreenState extends State<MapScreen> {
                       onCameraMove: (position) => _lastCamera = position,
                       onMapClick: _onMapTapped,
                       onMapLongClick: _onMapLongClick,
+                      // Gesture tuning (user request: zoom/move felt far
+                      // too fast): double-tap zoom jumped levels and
+                      // rotate/tilt let a stray finger spin or pitch the
+                      // map mid-drag. Pinch-zoom and pan stay; their raw
+                      // speed is controlled by the OS (the plugin exposes
+                      // no rate API).
+                      doubleClickZoomEnabled: false,
+                      rotateGesturesEnabled: false,
+                      tiltGesturesEnabled: false,
                     ),
             ),
           ),
 
-          // Vehicle marker.
+          // Vehicle marker (small icon; centered on its projected point).
           if (_vehiclePoint != null)
             Positioned(
-              left: _vehiclePoint!.x - 22,
-              top: _vehiclePoint!.y - 22,
+              left: _vehiclePoint!.x - VehicleMarker.size / 2,
+              top: _vehiclePoint!.y - VehicleMarker.size / 2,
               child: VehicleMarker(
                 vehicle: sim.vehicleType,
                 bearing: sim.current.bearing,
@@ -381,6 +515,8 @@ class _MapScreenState extends State<MapScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               const VehicleSelector(),
+                              const SizedBox(width: 8),
+                              const _FixPill(),
                               const Spacer(),
                               Column(
                                 children: [
@@ -444,53 +580,61 @@ class _MapScreenState extends State<MapScreen> {
                     );
                   },
                 ),
-                if (hasDestination) ...[
-                  const AutopilotPanel(),
-                  const SizedBox(height: 8),
-                ] else if (_pickingDestination)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: _PickDestinationBar(
-                      onCancel: () =>
-                          setState(() => _pickingDestination = false),
+                // Autopilot options (destination bars, Start panel) are
+                // hidden while autopilotEnabled = false.
+                if (SimulationConstants.autopilotEnabled)
+                  if (hasDestination) ...[
+                    const AutopilotPanel(),
+                    const SizedBox(height: 8),
+                  ] else if (_pickingDestination)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: _PickDestinationBar(
+                        onCancel: () =>
+                            setState(() => _pickingDestination = false),
+                      ),
+                    )
+                  else
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: _SetDestinationBar(
+                        onPickOnMap: () =>
+                            setState(() => _pickingDestination = true),
+                        onTypeCoordinates: _openDestinationForm,
+                      ),
                     ),
-                  )
-                else
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: _SetDestinationBar(
-                      onPickOnMap: () =>
-                          setState(() => _pickingDestination = true),
-                      onTypeCoordinates: _openDestinationForm,
-                    ),
+                // Manual controls are hidden while the autopilot drives —
+                // the panel's Stop button is the way out (any manual press
+                // would override the route anyway).
+                if (!driving) ...[
+                  // Collapse toggle (always visible).
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      _RoundButton(
+                        icon: _controlsVisible
+                            ? Icons.expand_more
+                            : Icons.expand_less,
+                        tooltip: _controlsVisible
+                            ? 'Hide movement controls'
+                            : 'Show movement controls',
+                        onTap: () => setState(
+                            () => _controlsVisible = !_controlsVisible),
+                      ),
+                    ],
                   ),
-                // Collapse toggle (always visible).
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    _RoundButton(
-                      icon: _controlsVisible
-                          ? Icons.expand_more
-                          : Icons.expand_less,
-                      tooltip: _controlsVisible
-                          ? 'Hide movement controls'
-                          : 'Show movement controls',
-                      onTap: () =>
-                          setState(() => _controlsVisible = !_controlsVisible),
-                    ),
-                  ],
-                ),
-                AnimatedSize(
-                  duration: const Duration(milliseconds: 180),
-                  curve: Curves.easeOut,
-                  alignment: Alignment.topCenter,
-                  child: _controlsVisible
-                      ? const Padding(
-                          padding: EdgeInsets.only(top: 8),
-                          child: MovementControls(),
-                        )
-                      : const SizedBox(width: double.infinity),
-                ),
+                  AnimatedSize(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOut,
+                    alignment: Alignment.topCenter,
+                    child: _controlsVisible
+                        ? const Padding(
+                            padding: EdgeInsets.only(top: 8),
+                            child: MovementControls(),
+                          )
+                        : const SizedBox(width: double.infinity),
+                  ),
+                ],
               ],
             ),
           ),
@@ -752,6 +896,75 @@ class _RoundButton extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Live coordinates + speed pill (top-left): tap to copy `lat, lng` to the
+/// clipboard (spec addition: quick coordinate read-out on the map).
+class _FixPill extends StatelessWidget {
+  const _FixPill();
+
+  @override
+  Widget build(BuildContext context) {
+    final sim = context.read<SimulationController>();
+    return ValueListenableBuilder<SimulatedLocation>(
+      valueListenable: sim.fix,
+      builder: (context, fix, _) {
+        final hasFix = fix.latitude != 0 || fix.longitude != 0;
+        // 4 decimals (~11 m) keeps the pill narrow enough for small screens.
+        final latLngText = hasFix
+            ? '${fix.latitude.toStringAsFixed(4)}, '
+                '${fix.longitude.toStringAsFixed(4)}'
+            : 'No fix yet';
+        final kmh = (fix.speedMps * 3.6).round();
+        return Tooltip(
+          message: 'Copy coordinates',
+          child: Material(
+            color: Colors.black54,
+            borderRadius: BorderRadius.circular(14),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: () async {
+                await Clipboard.setData(ClipboardData(text: latLngText));
+                if (context.mounted && sim.showToasts) {
+                  sim.showToast('Coordinates copied');
+                }
+              },
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      latLngText,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(width: 1, height: 12, color: Colors.white24),
+                    const SizedBox(width: 8),
+                    Text(
+                      '$kmh km/h',
+                      style: TextStyle(
+                        color: kmh > 0 ? Colors.greenAccent : Colors.white54,
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

@@ -26,6 +26,24 @@ class LocationService {
     return result.map((key, value) => MapEntry(key.toString(), value));
   }
 
+  /// Best-effort reverse geocode for the stamp's address line.
+  /// Returns null when no address is available — never throws, never fakes.
+  static Future<String?> reverseGeocode(
+    double latitude,
+    double longitude,
+  ) async {
+    try {
+      final line = await _channel.invokeMethod<String>('reverseGeocode', <String, Object>{
+        'latitude': latitude,
+        'longitude': longitude,
+      });
+      if (line == null || line.trim().isEmpty) return null;
+      return line.trim();
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<void> startMockLocation(double latitude, double longitude) {
     return _invokeCoordinates('startMockLocation', latitude, longitude);
   }
