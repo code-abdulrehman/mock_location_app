@@ -420,13 +420,12 @@ class MovementController {
   }
 
   void _applySpeed(double dt, double target) {
+    final vehicleType = vehicle();
     if (target > speedMps) {
-      final rate = target / SimulationConstants.accelerationSeconds;
+      final rate = SimulationConstants.accelerationMps2[vehicleType]!;
       speedMps = math.min(target, speedMps + rate * dt);
     } else if (target < speedMps) {
-      final reference =
-          math.max(targetSpeedKmh() / 3.6, 1.0);
-      final rate = reference / SimulationConstants.decelerationSeconds;
+      final rate = SimulationConstants.decelerationMps2[vehicleType]!;
       speedMps = math.max(target, speedMps - rate * dt);
     }
   }

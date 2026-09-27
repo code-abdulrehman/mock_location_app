@@ -23,10 +23,7 @@ import '../widgets/vehicle_selector.dart';
 ///   to screen space every 80 ms (no platform markers needed).
 /// - Movement controls can be collapsed for a clean map view.
 class MapScreen extends StatefulWidget {
-  const MapScreen({super.key, this.onOpenSettings});
-
-  /// Jump to the Settings tab (null in widget tests).
-  final VoidCallback? onOpenSettings;
+  const MapScreen({super.key});
 
   @override
   State<MapScreen> createState() => _MapScreenState();
@@ -49,36 +46,43 @@ class _MapScreenState extends State<MapScreen> {
   math.Point<double>? _destPoint;
 
   bool _controlsVisible = true;
+  bool _topControlsVisible = true;
+  bool _pickingDestination = false;
+  bool _projectQueued = false;
 
   @override
   void initState() {
     super.initState();
     _sim = context.read<SimulationController>();
     _sim.arrivalMessage.addListener(_onArrival);
+    _sim.fix.addListener(_onFixChanged);
     _lastCamera = _initialCamera();
   }
 
   @override
   void dispose() {
     _sim.arrivalMessage.removeListener(_onArrival);
+    _sim.fix.removeListener(_onFixChanged);
     _projectionTimer?.cancel();
     super.dispose();
+  }
+
+  /// Every fix publish (engine tick or a Tab-1 sync) re-projects the marker
+  /// immediately instead of waiting for the next 80 ms timer frame, so the
+  /// vehicle visibly moves in real time.
+  void _onFixChanged() {
+    if (_projectQueued || _controller == null) return;
+    _projectQueued = true;
+    Future.microtask(() async {
+      _projectQueued = false;
+      await _project();
+    });
   }
 
   void _onArrival() {
     final message = _sim.arrivalMessage.value;
     if (message == null) return;
-    if (mounted && _sim.showToasts) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(message),
-            backgroundColor: Colors.green.shade700,
-            duration: const Duration(seconds: 4),
-          ),
-        );
-    }
+    if (mounted && _sim.showToasts) _sim.showToast(message);
     _sim.arrivalMessage.value = null;
   }
 
@@ -104,6 +108,9 @@ class _MapScreenState extends State<MapScreen> {
     }
     return MapService.defaultCamera;
   }
+
+  /// Top controls always sit below the status bar / safe area.
+  double _topInset(BuildContext context) => MediaQuery.paddingOf(context).top;
 
   void _onMapCreated(MapLibreMapController controller) {
     _controller = controller;
@@ -196,32 +203,79 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   void _suspendFollow(PointerDownEvent _) {
-    if (_sim.cameraFollow) _sim.setCameraFollow(false);
+    // Picking a destination must not throw the camera away mid-choice.
+    if (!_pickingDestination && _sim.cameraFollow) {
+      _sim.setCameraFollow(false);
+    }
   }
 
   Future<void> _recenter() async {
+    // Ask the device for a fresh fix so "my location" centers the user's
+    // real position even before any simulation has started (while a mock
+    // session runs, mapCenter is the live vehicle position instead).
+    await _sim.fetchRealLocation();
     _sim.setCameraFollow(true);
-    final camera = _initialCamera();
+    final center = _sim.mapCenter;
+    // Pre-seed the follow target so the 80 ms projection loop does not
+    // immediately fight the running animation.
+    _followed = LatLng(center.latitude, center.longitude);
+    _followedBearing = center.bearing;
     final map = _controller;
     if (map == null) return;
     try {
-      await map.animateCamera(CameraUpdate.newCameraPosition(camera));
-    } catch (_) {}
+      await map.animateCamera(
+        CameraUpdate.newCameraPosition(
+          CameraPosition(
+            target: LatLng(center.latitude, center.longitude),
+            zoom: 16.5,
+            tilt: 50,
+            bearing: center.bearing,
+          ),
+        ),
+      );
+    } catch (_) {
+      // Map may be disposing.
+    }
+  }
+
+  /// Explicit destination entry (spec §10): a form for users who prefer
+  /// typed coordinates over long-pressing the map.
+  Future<void> _openDestinationForm() async {
+    if (!mounted) return;
+    final preset = _sim.mapCenter;
+    final destination = await showDialog<LatLng>(
+      context: context,
+      builder: (_) => _DestinationDialog(
+        initialLatitude: preset.latitude,
+        initialLongitude: preset.longitude,
+      ),
+    );
+
+    if (destination == null || !mounted) return;
+    _confirmDestination(destination);
   }
 
   void _onMapLongClick(math.Point<double> _, LatLng latLng) {
-    _sim.movement.setDestination(latLng);
+    _confirmDestination(latLng);
+  }
+
+  /// Single tap only acts in pick mode: it drops the pin at the tapped
+  /// spot and the location is stored behind the scenes (spec §10).
+  void _onMapTapped(math.Point<double> _, LatLng latLng) {
+    if (!_pickingDestination) return;
+    _confirmDestination(latLng);
+  }
+
+  void _confirmDestination(LatLng destination) {
+    _sim.movement.setDestination(destination);
     _sim.refresh();
+    if (_pickingDestination) {
+      setState(() => _pickingDestination = false);
+    }
     if (_sim.showToasts) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Destination set — press Start on the panel to begin autopilot',
-            ),
-          ),
-        );
+      _sim.showToast(
+        'Destination set — press Start on the panel to begin autopilot',
+      );
     }
   }
 
@@ -249,6 +303,10 @@ class _MapScreenState extends State<MapScreen> {
               onPointerDown: _suspendFollow,
               child: _inFlutterTest
                   ? GestureDetector(
+                      onTap: () => _onMapTapped(
+                        const math.Point(200, 300),
+                        MapService.defaultTarget,
+                      ),
                       onLongPress: () => _onMapLongClick(
                         const math.Point(200, 300),
                         MapService.defaultTarget,
@@ -265,6 +323,7 @@ class _MapScreenState extends State<MapScreen> {
                       trackCameraPosition: true,
                       onMapCreated: _onMapCreated,
                       onCameraMove: (position) => _lastCamera = position,
+                      onMapClick: _onMapTapped,
                       onMapLongClick: _onMapLongClick,
                     ),
             ),
@@ -290,31 +349,52 @@ class _MapScreenState extends State<MapScreen> {
               child: const DestinationPin(),
             ),
 
-          // Vehicle selector (top-left).
-          const Positioned(
-            top: 12,
-            left: 12,
-            child: VehicleSelector(),
-          ),
-
-          // Settings + recenter (top-right stack).
+          // Collapsible top controls, always below the status bar / safe
+          // area (landscape puts the tab bar above the map, so the system
+          // inset is already consumed there).
           Positioned(
-            top: 12,
+            top: _topInset(context) + 12,
+            left: 12,
             right: 12,
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 _RoundButton(
-                  icon: Icons.settings,
-                  tooltip: 'Settings',
-                  onTap: () {
-                    widget.onOpenSettings?.call();
-                  },
+                  icon: _topControlsVisible
+                      ? Icons.keyboard_arrow_up
+                      : Icons.keyboard_arrow_down,
+                  tooltip: _topControlsVisible
+                      ? 'Hide map controls'
+                      : 'Show map controls',
+                  onTap: () => setState(
+                    () => _topControlsVisible = !_topControlsVisible,
+                  ),
                 ),
-                const SizedBox(height: 8),
-                _RoundButton(
-                  icon: Icons.my_location,
-                  tooltip: 'Recenter map',
-                  onTap: _recenter,
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOut,
+                  alignment: Alignment.topRight,
+                  child: _topControlsVisible
+                      ? Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const VehicleSelector(),
+                              const Spacer(),
+                              Column(
+                                children: [
+                                  _RoundButton(
+                                    icon: Icons.my_location,
+                                    tooltip: 'Recenter map',
+                                    onTap: _recenter,
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        )
+                      : const SizedBox(width: double.infinity),
                 ),
               ],
             ),
@@ -367,7 +447,23 @@ class _MapScreenState extends State<MapScreen> {
                 if (hasDestination) ...[
                   const AutopilotPanel(),
                   const SizedBox(height: 8),
-                ],
+                ] else if (_pickingDestination)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: _PickDestinationBar(
+                      onCancel: () =>
+                          setState(() => _pickingDestination = false),
+                    ),
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: _SetDestinationBar(
+                      onPickOnMap: () =>
+                          setState(() => _pickingDestination = true),
+                      onTypeCoordinates: _openDestinationForm,
+                    ),
+                  ),
                 // Collapse toggle (always visible).
                 Row(
                   mainAxisAlignment: MainAxisAlignment.end,
@@ -399,6 +495,231 @@ class _MapScreenState extends State<MapScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Coordinate-entry dialog; owns its controllers so they are disposed only
+/// after the route's exit animation has fully completed.
+class _DestinationDialog extends StatefulWidget {
+  const _DestinationDialog({
+    required this.initialLatitude,
+    required this.initialLongitude,
+  });
+
+  final double initialLatitude;
+  final double initialLongitude;
+
+  @override
+  State<_DestinationDialog> createState() => _DestinationDialogState();
+}
+
+class _DestinationDialogState extends State<_DestinationDialog> {
+  late final TextEditingController _lat =
+      TextEditingController(text: '${widget.initialLatitude}');
+  late final TextEditingController _lng =
+      TextEditingController(text: '${widget.initialLongitude}');
+  final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
+
+  @override
+  void dispose() {
+    _lat.dispose();
+    _lng.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Set destination'),
+      content: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextFormField(
+              controller: _lat,
+              autofocus: true,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+                signed: true,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'Latitude',
+                hintText: '-90 to 90',
+              ),
+              validator: (value) {
+                final parsed = double.tryParse((value ?? '').trim());
+                if (parsed == null) return 'Enter a number';
+                if (parsed < -90 || parsed > 90) return 'Must be -90 to 90';
+                return null;
+              },
+            ),
+            TextFormField(
+              controller: _lng,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+                signed: true,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'Longitude',
+                hintText: '-180 to 180',
+              ),
+              validator: (value) {
+                final parsed = double.tryParse((value ?? '').trim());
+                if (parsed == null) return 'Enter a number';
+                if (parsed < -180 || parsed > 180) {
+                  return 'Must be -180 to 180';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Tip: long-press anywhere on the map to drop a pin instead.',
+              style: TextStyle(fontSize: 11, color: Colors.black54),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () {
+            if (!(_formKey.currentState?.validate() ?? false)) return;
+            Navigator.pop(
+              context,
+              LatLng(
+                double.parse(_lat.text.trim()),
+                double.parse(_lng.text.trim()),
+              ),
+            );
+          },
+          child: const Text('Set'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Entry point for the destination flow: pick on the map (primary) or type
+/// coordinates (secondary). Long-press on the map works everywhere too.
+class _SetDestinationBar extends StatelessWidget {
+  const _SetDestinationBar({
+    required this.onPickOnMap,
+    required this.onTypeCoordinates,
+  });
+
+  final VoidCallback onPickOnMap;
+  final VoidCallback onTypeCoordinates;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.black87,
+      borderRadius: BorderRadius.circular(10),
+      child: Row(
+        children: [
+          Expanded(
+            child: InkWell(
+              borderRadius: const BorderRadius.horizontal(left: Radius.circular(10)),
+              onTap: onPickOnMap,
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.add_location_alt_outlined,
+                      color: Colors.redAccent,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Set destination',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                    Flexible(
+                      child: Text(
+                        'tap the map to drop the pin',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style:
+                            TextStyle(color: Colors.white54, fontSize: 10),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          InkWell(
+            borderRadius:
+                const BorderRadius.horizontal(right: Radius.circular(10)),
+            onTap: onTypeCoordinates,
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Tooltip(
+                message: 'Enter coordinates',
+                child: Icon(Icons.keyboard, color: Colors.white70, size: 18),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Active pick mode: instructs the user and allows cancelling.
+class _PickDestinationBar extends StatelessWidget {
+  const _PickDestinationBar({required this.onCancel});
+
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.black87,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.only(left: 12, right: 4, top: 4, bottom: 4),
+        child: Row(
+          children: [
+            const Icon(Icons.touch_app, color: Colors.amber, size: 18),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text(
+                'Tap the map to set the destination',
+                maxLines: 2,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 13,
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: onCancel,
+              child: const Text(
+                'Cancel',
+                style: TextStyle(color: Colors.white70),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

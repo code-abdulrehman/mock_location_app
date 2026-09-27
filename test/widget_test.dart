@@ -86,6 +86,11 @@ void main() {
   });
 
   Future<void> pumpApp(WidgetTester tester) async {
+    // Portrait phone: the tab bar only exists in portrait.
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
     await tester.pumpWidget(const MyApp());
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));

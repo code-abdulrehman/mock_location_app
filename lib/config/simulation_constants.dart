@@ -38,10 +38,26 @@ class SimulationConstants {
     VehicleType.bus: 35,
   };
 
-  /// Seconds to ramp from standstill to the target speed (and back down),
-  /// giving the movement a real-world feel instead of teleporting.
-  static const double accelerationSeconds = 1.2;
-  static const double decelerationSeconds = 1.0;
+  /// Per-vehicle acceleration in m/s² — realistic ramp-up from standstill
+  /// (e.g. a car needs ~6 s to reach 55 km/h at 2.5 m/s², not 1–2 s).
+  static const Map<VehicleType, double> accelerationMps2 =
+      <VehicleType, double>{
+    VehicleType.walking: 1.2,
+    VehicleType.bicycle: 0.8,
+    VehicleType.motorcycle: 2.4,
+    VehicleType.car: 2.5,
+    VehicleType.bus: 1.2,
+  };
+
+  /// Per-vehicle comfortable braking rate in m/s².
+  static const Map<VehicleType, double> decelerationMps2 =
+      <VehicleType, double>{
+    VehicleType.walking: 2.5,
+    VehicleType.bicycle: 2.5,
+    VehicleType.motorcycle: 4.0,
+    VehicleType.car: 3.5,
+    VehicleType.bus: 2.5,
+  };
 
   /// Reverse driving speed factor while the BACKWARD control is held.
   static const double backwardSpeedFactor = 0.5;

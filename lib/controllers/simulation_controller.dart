@@ -6,6 +6,7 @@ import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config/simulation_constants.dart';
+import '../models/app_toast.dart';
 import '../models/simulation_state.dart';
 import '../models/simulated_location.dart';
 import '../models/vehicle_config.dart';
@@ -70,6 +71,11 @@ class SimulationController extends ChangeNotifier {
   /// Transient "Destination reached" banner source (spec: arrival
   /// notification + in-app feedback).
   final ValueNotifier<String?> arrivalMessage = ValueNotifier<String?>(null);
+
+  /// Top-of-screen toasts (portrait: stacked vertically, landscape:
+  /// side by side). Each entry auto-expires after four seconds.
+  final ValueNotifier<List<AppToast>> toasts = ValueNotifier([]);
+  int _toastSequence = 0;
 
   SimulationState _state = SimulationState.idle;
   SimulatedLocation _current = SimulatedLocation(
@@ -157,6 +163,9 @@ class SimulationController extends ChangeNotifier {
       // Preferences unavailable (e.g. widget tests): keep the defaults.
       _settingsLoaded = true;
     }
+    // Default position: the device's real location until a simulation
+    // starts (spec §3). Best effort — the default camera is the fallback.
+    await fetchRealLocation();
   }
 
   Future<void> _saveInt(String key, int value) async {
@@ -251,6 +260,10 @@ class SimulationController extends ChangeNotifier {
       _emitFix();
       _publish.start(fixProvider: () => _current, intervalMs: _intervalMs);
       movement.syncTo(fix);
+      // A (re)sync means "look at the new position": re-engage camera follow
+      // so the map tracks the vehicle in real time (spec: Tab-1 sync ->
+      // map movement).
+      setCameraFollow(true);
       _setState(SimulationState.running);
       return OperationResult(
         success: true,
@@ -375,16 +388,100 @@ class SimulationController extends ChangeNotifier {
   /// center (spec §3).
   void setRealDeviceLocation(double latitude, double longitude) {
     final existing = _realDeviceLocation;
-    if (existing != null &&
-        existing.latitude == latitude &&
-        existing.longitude == longitude) {
-      return;
+    var changed = false;
+    if (existing == null ||
+        existing.latitude != latitude ||
+        existing.longitude != longitude) {
+      _realDeviceLocation = SimulatedLocation(
+        latitude: latitude,
+        longitude: longitude,
+        speedMps: 0,
+        bearing: 0,
+      );
+      changed = true;
     }
-    _realDeviceLocation = SimulatedLocation(
-      latitude: latitude,
-      longitude: longitude,
+    // Until a mock session runs, the app's default position IS the user's
+    // real location (spec: mock fixes only once the session is started,
+    // otherwise fall back to the real device fix).
+    if (!_mockActive &&
+        _current.latitude == 0 &&
+        _current.longitude == 0) {
+      _current = _current.copyWith(latitude: latitude, longitude: longitude);
+      _emitFix();
+      changed = true;
+    }
+    if (changed) notifyListeners();
+  }
+
+  /// Reads a fresh fix from the device (real GPS, or the mock fix while a
+  /// session is running) and refreshes the fallback location. Returns null
+  /// when nothing could be read (permission denied, no provider, tests).
+  Future<SimulatedLocation?> fetchRealLocation() async {
+    try {
+      final data = await LocationService.getCurrentLocation();
+      final lat = (data['latitude'] as num?)?.toDouble();
+      final lng = (data['longitude'] as num?)?.toDouble();
+      if (lat == null || lng == null) return _realDeviceLocation;
+      setRealDeviceLocation(lat, lng);
+      return _realDeviceLocation;
+    } catch (_) {
+      // Missing permission/provider: keep whatever fix we already have.
+      return _realDeviceLocation;
+    }
+  }
+
+  /// Where the "my location" button should aim the camera: the live
+  /// simulated fix while the mock session runs, otherwise the device's
+  /// real location (falling back to the built-in default).
+  SimulatedLocation get mapCenter {
+    final hasCurrent = _current.latitude != 0 || _current.longitude != 0;
+    if (_mockActive && hasCurrent) return _current;
+    final real = _realDeviceLocation;
+    if (real != null) return real;
+    if (hasCurrent) return _current;
+    return SimulatedLocation(
+      latitude: MapService.defaultTarget.latitude,
+      longitude: MapService.defaultTarget.longitude,
       speedMps: 0,
       bearing: 0,
+      vehicleType: _vehicleType,
+    );
+  }
+
+  /// Snaps the position back to the device's real location (Settings ->
+  /// Reset location). A running mock session is re-synced in place so the
+  /// native publisher keeps working; otherwise the local fix is replaced.
+  Future<OperationResult> resetLocation() async {
+    final real = await fetchRealLocation();
+    if (real == null) {
+      return const OperationResult(
+        success: false,
+        errorCode: 'LOCATION_UNAVAILABLE',
+        message:
+            'Device location unavailable. Grant the location permission '
+            'and try again.',
+      );
+    }
+    if (_mockActive) {
+      final result = await setManualLocation(real.latitude, real.longitude);
+      if (!result.success) return result;
+      return const OperationResult(
+        success: true,
+        message: 'Location reset to your real position.',
+      );
+    }
+    _current = _current.copyWith(
+      latitude: real.latitude,
+      longitude: real.longitude,
+      speedMps: 0,
+      bearing: 0,
+    );
+    _emitFix();
+    setCameraFollow(true);
+    notifyListeners();
+    return const OperationResult(
+      success: true,
+      message: 'Location reset to your real position.',
     );
   }
 
@@ -458,6 +555,17 @@ class SimulationController extends ChangeNotifier {
   /// that the [MovementController] (a plain object) cannot announce itself.
   void refresh() => notifyListeners();
 
+  /// Queues a top-of-screen toast (spec §12). The shell renders the queue;
+  /// every toast expires on its own after four seconds.
+  void showToast(String message, {bool error = false}) {
+    final toast = AppToast(id: _toastSequence++, message: message, error: error);
+    toasts.value = [...toasts.value, toast];
+    Timer(const Duration(seconds: 4), () {
+      toasts.value =
+          toasts.value.where((entry) => entry.id != toast.id).toList();
+    });
+  }
+
   void _setState(SimulationState next) {
     if (next == _state) return;
     _state = next;
@@ -496,6 +604,7 @@ class SimulationController extends ChangeNotifier {
     _publish.stop();
     movement.reset();
     arrivalMessage.dispose();
+    toasts.dispose();
     fix.dispose();
     super.dispose();
   }

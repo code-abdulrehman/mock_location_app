@@ -103,6 +103,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _resetLocation() async {
+    final sim = context.read<SimulationController>();
+    final result = await sim.resetLocation();
+    await _refresh();
+    _toast(
+      result.message ?? (result.success ? 'Location reset' : 'Reset failed'),
+      error: !result.success,
+    );
+  }
+
   void _testToast(SimulationController sim) {
     if (!mounted) return;
     if (sim.showToasts) {
@@ -259,6 +269,57 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 16),
               _card(
+                title: 'Location',
+                child: Builder(
+                  builder: (context) {
+                    final hasFix = sim.current.latitude != 0 ||
+                        sim.current.longitude != 0;
+                    final source = sim.mockActive
+                        ? 'Mock location (active)'
+                        : (sim.realDeviceLocation != null
+                            ? 'Real device location'
+                            : 'Default');
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _infoRow('Position source', source),
+                        _infoRow(
+                          'Coordinates',
+                          hasFix
+                              ? '${sim.current.latitude.toStringAsFixed(5)}, '
+                                  '${sim.current.longitude.toStringAsFixed(5)}'
+                              : 'No fix yet',
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          'Reset snaps the simulated position back to your '
+                          'real location (a running mock session is re-synced '
+                          'in place).',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.black54,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton.icon(
+                            onPressed: _resetLocation,
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.deepPurple,
+                              foregroundColor: Colors.white,
+                            ),
+                            icon: const Icon(Icons.my_location, size: 16),
+                            label: const Text('Reset location'),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 16),
+              _card(
                 title: 'Notifications',
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -385,7 +446,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 8),
               const Text(
                 'Map data © OpenStreetMap contributors · '
-                'Tiles © OpenFreeMap (no API key, no usage limits)',
+                'Tiles © OpenFreeMap',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 11, color: Colors.black45),
               ),

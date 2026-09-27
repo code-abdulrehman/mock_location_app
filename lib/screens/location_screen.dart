@@ -37,6 +37,7 @@ class _LocationScreenState extends State<LocationScreen> {
   String infoMsg = '';
 
   Timer? _pollTimer;
+  bool _formSeeded = false;
   late final SimulationController _simulation;
 
   @override
@@ -93,6 +94,16 @@ class _LocationScreenState extends State<LocationScreen> {
       final lng = (data['longitude'] as num?)?.toDouble();
       if (lat == null || lng == null) return;
       _simulation.setRealDeviceLocation(lat, lng);
+      // Default coordinates = the user's real location, but never clobber
+      // input the user has already edited (the placeholder defaults are the
+      // only values we replace).
+      if (!_formSeeded &&
+          _latController.text == '24.8607' &&
+          _lngController.text == '67.0011') {
+        _latController.text = '$lat';
+        _lngController.text = '$lng';
+        _formSeeded = true;
+      }
       setState(() {
         currentLat = lat;
         currentLng = lng;

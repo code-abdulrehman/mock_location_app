@@ -90,7 +90,16 @@ void main() {
         .setMockMethodCallHandler(permissionChannel, null);
   });
 
-  Future<void> pumpApp(WidgetTester tester) async {
+  /// Portrait phone by default: the tab bar and every overlay control only
+  /// exist in portrait (landscape hides the shell entirely).
+  Future<void> pumpApp(
+    WidgetTester tester, {
+    Size? size,
+  }) async {
+    tester.view.physicalSize = size ?? const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
     await tester.pumpWidget(const MyApp());
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
@@ -156,18 +165,56 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('shared status strip lives on every tab', (tester) async {
+  testWidgets('status strip only shows while autopilot drives', (tester) async {
     await pumpApp(tester);
 
-    // RUNNING state + actions are rendered above the NavigationBar and are
-    // present while the Map tab is selected…
-    expect(find.text('IDLE'), findsOneWidget);
-    expect(find.text('Start'), findsOneWidget);
+    // Without autopilot the RUNNING/Pause/Stop strip stays hidden on every
+    // tab (spec: status line in autopilot mode only).
+    expect(find.text('IDLE'), findsNothing);
+    expect(find.text('Start'), findsNothing);
 
     await tapNav(tester, 'Settings');
-    // …and stay identical on the Settings tab.
-    expect(find.text('IDLE'), findsOneWidget);
-    expect(find.text('Start'), findsOneWidget);
+    expect(find.text('IDLE'), findsNothing);
+
+    await tapNav(tester, 'Override');
+    expect(find.text('IDLE'), findsNothing);
+
+    await disposeApp(tester);
+  });
+
+  testWidgets('top map controls collapse and expand', (tester) async {
+    await pumpApp(tester);
+
+    expect(find.byType(VehicleSelector), findsOneWidget);
+    await tester.tap(find.byTooltip('Hide map controls'));
+    await tester.pumpAndSettle();
+    expect(find.byType(VehicleSelector), findsNothing);
+    expect(find.byIcon(Icons.settings), findsNothing);
+
+    await tester.tap(find.byTooltip('Show map controls'));
+    await tester.pumpAndSettle();
+    expect(find.byType(VehicleSelector), findsOneWidget);
+    expect(find.byIcon(Icons.settings), findsOneWidget);
+
+    await disposeApp(tester);
+  });
+
+  testWidgets('landscape hides the shell and offers back to portrait',
+      (tester) async {
+    await pumpApp(tester, size: const Size(850, 400));
+
+    // Spec: no tab bar / shell at all in landscape.
+    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.byTooltip('Back to portrait'), findsOneWidget);
+
+    // The map and its controls still work full-screen.
+    expect(find.text('Map (test placeholder)'), findsOneWidget);
+    expect(find.byType(VehicleSelector), findsOneWidget);
+    expect(find.byType(MovementControls), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Back to portrait'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
 
     await disposeApp(tester);
   });
@@ -194,6 +241,7 @@ void main() {
     await tester.pump();
     expect(sim.movement.destination, isNotNull);
     expect(find.byType(AutopilotPanel), findsOneWidget);
+    expect(find.text('Set destination'), findsNothing);
     expect(
       find.descendant(
         of: find.byType(AutopilotPanel),
@@ -369,6 +417,86 @@ void main() {
     expect(find.byType(VehicleSelector), findsOneWidget);
     expect(find.byType(VehicleMarker), findsNothing);
 
+    await disposeApp(tester);
+  });
+
+  testWidgets('my location button re-engages follow on the device fix',
+      (tester) async {
+    await pumpApp(tester);
+    final sim = controllerOf(tester, find.byType(MapScreen));
+
+    sim.setCameraFollow(false);
+    await tester.pump();
+
+    await tester.tap(find.byTooltip('Recenter map'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(sim.cameraFollow, isTrue);
+    // The default position is the user's real device location (spec §3).
+    expect(sim.realDeviceLocation, isNotNull);
+    expect(sim.mapCenter.latitude, closeTo(24.8607, 0.0001));
+    expect(sim.mapCenter.longitude, closeTo(67.0011, 0.0001));
+
+    await disposeApp(tester);
+  });
+
+  testWidgets('set destination form validates and sets a destination',
+      (tester) async {
+    await pumpApp(tester);
+    final sim = controllerOf(tester, find.byType(MapScreen));
+
+    expect(find.byType(AutopilotPanel), findsNothing);
+    await tester.tap(find.text('Set destination'));
+    await tester.pumpAndSettle();
+
+    // Out-of-range latitude keeps the dialog open with a field error.
+    await tester.enterText(find.byType(TextFormField).at(0), '999');
+    await tester.enterText(find.byType(TextFormField).at(1), '67.0011');
+    await tester.tap(find.text('Set'));
+    await tester.pump();
+    expect(find.text('Must be -90 to 90'), findsOneWidget);
+    expect(sim.movement.destination, isNull);
+
+    // Valid coordinates close the dialog and drop the pin.
+    await tester.enterText(find.byType(TextFormField).at(0), '24.8607');
+    await tester.tap(find.text('Set'));
+    await tester.pumpAndSettle();
+
+    expect(sim.movement.destination, isNotNull);
+    expect(sim.movement.destination!.latitude, closeTo(24.8607, 0.0001));
+    expect(find.byType(AutopilotPanel), findsOneWidget);
+    expect(find.text('Set destination'), findsNothing);
+
+    await flushSnackbars(tester);
+    await disposeApp(tester);
+  });
+
+  testWidgets('settings reset location returns to the real fix',
+      (tester) async {
+    await pumpApp(tester);
+    await tapNav(tester, 'Settings');
+    final sim = controllerOf(tester, find.byType(SettingsScreen));
+
+    // Move the simulated position away from the real location first.
+    await sim.setManualLocation(31.5, 74.2);
+    await tester.pump();
+    expect(sim.mockActive, isTrue);
+    expect(sim.current.latitude, closeTo(31.5, 0.0001));
+
+    final resetButton = find.widgetWithText(ElevatedButton, 'Reset location');
+    await tester.ensureVisible(resetButton);
+    await tester.pump();
+    await tester.tap(resetButton);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // The mock session stays alive but re-syncs onto the real position.
+    expect(sim.mockActive, isTrue);
+    expect(sim.current.latitude, closeTo(24.8607, 0.001));
+    expect(find.textContaining('Location reset'), findsOneWidget);
+
+    await flushSnackbars(tester);
     await disposeApp(tester);
   });
 }

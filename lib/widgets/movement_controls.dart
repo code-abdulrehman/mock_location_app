@@ -5,9 +5,9 @@ import '../controllers/movement_controller.dart';
 import '../controllers/simulation_controller.dart';
 import '../models/simulation_state.dart';
 
-/// Game-style directional controls (spec §6): left side FWD/BACK, right
-/// side LEFT/RIGHT. Press-and-hold semantics via raw pointer events so a
-/// finger drag off the button releases cleanly.
+/// Game-style directional controls (spec §6): LEFT/RIGHT on the left side,
+/// FWD/BACK on the right side. Press-and-hold semantics via raw pointer
+/// events so a finger drag off the button releases cleanly.
 class MovementControls extends StatelessWidget {
   const MovementControls({super.key});
 
@@ -21,6 +21,9 @@ class MovementControls extends StatelessWidget {
       return;
     }
     sim.movement.press(control);
+    // Manual input cancels an active autopilot — refresh so the status
+    // strip (autopilot-only) disappears immediately.
+    sim.refresh();
     if (!sim.engineShouldRun) {
       // First interaction auto-starts the full §11 sequence (spec).
       final result = await sim.ensureSession();
@@ -39,7 +42,9 @@ class MovementControls extends StatelessWidget {
   }
 
   void _handleUp(BuildContext context, Control control) {
-    context.read<SimulationController>().movement.release(control);
+    final sim = context.read<SimulationController>();
+    sim.movement.release(control);
+    sim.refresh();
   }
 
   @override
@@ -51,28 +56,7 @@ class MovementControls extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
-        // Left cluster: forward / backward.
-        Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _HoldButton(
-              icon: Icons.arrow_upward,
-              label: 'FWD',
-              active: movement.forwardPressed,
-              onDown: () => _handleDown(context, Control.forward),
-              onUp: () => _handleUp(context, Control.forward),
-            ),
-            const SizedBox(height: 10),
-            _HoldButton(
-              icon: Icons.arrow_downward,
-              label: 'BACK',
-              active: movement.backwardPressed,
-              onDown: () => _handleDown(context, Control.backward),
-              onUp: () => _handleUp(context, Control.backward),
-            ),
-          ],
-        ),
-        // Right cluster: left / right.
+        // Left cluster: turn left / turn right.
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -90,6 +74,27 @@ class MovementControls extends StatelessWidget {
               active: movement.rightPressed,
               onDown: () => _handleDown(context, Control.right),
               onUp: () => _handleUp(context, Control.right),
+            ),
+          ],
+        ),
+        // Right cluster: forward / backward.
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _HoldButton(
+              icon: Icons.arrow_upward,
+              label: 'FWD',
+              active: movement.forwardPressed,
+              onDown: () => _handleDown(context, Control.forward),
+              onUp: () => _handleUp(context, Control.forward),
+            ),
+            const SizedBox(height: 10),
+            _HoldButton(
+              icon: Icons.arrow_downward,
+              label: 'BACK',
+              active: movement.backwardPressed,
+              onDown: () => _handleDown(context, Control.backward),
+              onUp: () => _handleUp(context, Control.backward),
             ),
           ],
         ),

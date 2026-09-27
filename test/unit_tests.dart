@@ -82,7 +82,22 @@ void main() {
     test('private access blocks motor vehicles', () {
       const service = {'highway': 'service', 'access': 'private'};
       expect(VehicleConfig.isWayAllowed(service, VehicleType.car), isFalse);
-      expect(VehicleConfig.isWayAllowed(service, VehicleType.walking), isTrue);
+      // Generic access deny applies to walkers too…
+      expect(VehicleConfig.isWayAllowed(service, VehicleType.walking), isFalse);
+      // …unless the vehicle has an explicit allow tag.
+      const serviceWithFoot = {
+        'highway': 'service',
+        'access': 'private',
+        'foot': 'yes',
+      };
+      expect(
+        VehicleConfig.isWayAllowed(serviceWithFoot, VehicleType.walking),
+        isTrue,
+      );
+      expect(
+        VehicleConfig.isWayAllowed(serviceWithFoot, VehicleType.car),
+        isFalse,
+      );
     });
 
     test('oneway direction parsing', () {
@@ -195,12 +210,12 @@ void main() {
       final graph = buildGraph();
       expect(graph.segmentCount, 3);
       expect(graph.isEmpty, isFalse);
-      // + junction: 3 + 3 points, minus 1 shared => 5 unique nodes.
-      expect(graph.nodeCount, 5);
+      // 5 unique junction nodes (3 + 3, one shared) + 2 isolated = 7.
+      expect(graph.nodeCount, 7);
       // Re-adding the same way must not duplicate the graph.
       graph.addSegments([horizontal]);
       expect(graph.segmentCount, 3);
-      expect(graph.nodeCount, 5);
+      expect(graph.nodeCount, 7);
     });
 
     test('project snaps to the nearest usable road within the radius', () {
@@ -334,14 +349,16 @@ void main() {
       engine.debugTick(0.001);
       expect(engine.speedMps, lessThan(1.0));
 
-      // 1.2 s of acceleration at target 36 km/h (10 m/s) reaches the target.
+      // Realistic car ramp: 2.5 m/s² => after 1.2 s about 3 m/s, nowhere
+      // near the 10 m/s target (36 km/h).
       for (var i = 0; i < 12; i++) {
         engine.debugTick(0.1);
       }
-      expect(engine.speedMps, closeTo(10, 0.01));
+      expect(engine.speedMps, closeTo(3.0, 0.1));
+      expect(engine.speedMps, lessThan(10));
 
-      // Never exceeds the target, even with more time.
-      for (var i = 0; i < 12; i++) {
+      // ~4 more seconds brings it to the target and it never exceeds it.
+      for (var i = 0; i < 45; i++) {
         engine.debugTick(0.1);
       }
       expect(engine.speedMps, closeTo(10, 0.01));
@@ -352,13 +369,14 @@ void main() {
       final engine =
           makeEngine(vehicleType: VehicleType.car, targetKmh: 36);
       engine.press(Control.forward);
-      for (var i = 0; i < 15; i++) {
+      for (var i = 0; i < 45; i++) {
         engine.debugTick(0.1);
       }
-      expect(engine.speedMps, greaterThan(5));
+      expect(engine.speedMps, closeTo(10, 0.01));
 
+      // Comfortable braking at 3.5 m/s² stops from 10 m/s in ~3 s.
       engine.release(Control.forward);
-      for (var i = 0; i < 15; i++) {
+      for (var i = 0; i < 40; i++) {
         engine.debugTick(0.1);
       }
       expect(engine.speedMps, 0);

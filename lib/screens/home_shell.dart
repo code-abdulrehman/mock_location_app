@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../controllers/simulation_controller.dart';
+import '../models/app_toast.dart';
 import '../models/simulated_location.dart';
 import '../widgets/simulation_status.dart';
 import 'location_screen.dart';
@@ -25,50 +27,193 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   /// Map is the default tab.
   static const int _mapTab = 1;
-  static const int _settingsTab = 2;
 
   int _index = _mapTab;
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: Column(
-        children: [
-          Expanded(
-            child: IndexedStack(
-              index: _index,
-              children: [
-                const LocationScreen(),
-                MapScreen(
-                  onOpenSettings: () => setState(() => _index = _settingsTab),
+    final sim = context.watch<SimulationController>();
+    final isLandscape =
+        MediaQuery.orientationOf(context) == Orientation.landscape;
+    // The RUNNING/Pause/Stop strip only appears while the autopilot drives
+    // (spec: status line in autopilot mode only).
+    final showStrip = sim.movement.autopilotActive;
+
+    final navigationBar = NavigationBar(
+      selectedIndex: _index,
+      onDestinationSelected: (value) => setState(() => _index = value),
+      destinations: const [
+        NavigationDestination(
+          icon: Icon(Icons.location_on_outlined),
+          selectedIcon: Icon(Icons.location_on),
+          label: 'Override',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.map_outlined),
+          selectedIcon: Icon(Icons.map),
+          label: 'Map',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.settings_outlined),
+          selectedIcon: Icon(Icons.settings),
+          label: 'Settings',
+        ),
+      ],
+    );
+
+    final stack = IndexedStack(
+      index: _index,
+      children: const [
+        LocationScreen(),
+        MapScreen(),
+        SettingsScreen(),
+      ],
+    );
+
+    // Top-of-screen toasts (portrait: stacked vertically, landscape: laid
+    // out horizontally). Rendered once for every tab.
+    final toastOverlay = Positioned(
+      top: MediaQuery.paddingOf(context).top + 8,
+      left: isLandscape ? 60 : 12,
+      right: 12,
+      child: _ToastOverlay(landscape: isLandscape),
+    );
+
+    // Landscape: the shell (tab bar) is hidden entirely for a full-screen
+    // map; a back button returns the screen to portrait where the tabs and
+    // all controls live.
+    if (isLandscape) {
+      return Scaffold(
+        body: Stack(
+          children: [
+            Positioned.fill(child: stack),
+            Positioned(
+              top: MediaQuery.paddingOf(context).top + 4,
+              left: 4,
+              child: Material(
+                color: Colors.black54,
+                shape: const CircleBorder(),
+                child: IconButton(
+                  tooltip: 'Back to portrait',
+                  color: Colors.white,
+                  icon: const Icon(Icons.screen_rotation),
+                  onPressed: _returnToPortrait,
                 ),
-                const SettingsScreen(),
+              ),
+            ),
+            if (showStrip)
+              const Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: _SharedStatusStrip(),
+              ),
+            toastOverlay,
+          ],
+        ),
+      );
+    }
+
+    return Scaffold(
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: Column(
+              children: [
+                Expanded(child: stack),
+                if (showStrip) const _SharedStatusStrip(),
               ],
             ),
           ),
-          const _SharedStatusStrip(),
+          toastOverlay,
         ],
       ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _index,
-        onDestinationSelected: (value) => setState(() => _index = value),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.location_on_outlined),
-            selectedIcon: Icon(Icons.location_on),
-            label: 'Override',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.map_outlined),
-            selectedIcon: Icon(Icons.map),
-            label: 'Map',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings),
-            label: 'Settings',
-          ),
-        ],
+      bottomNavigationBar: navigationBar,
+    );
+  }
+
+  /// Forces the app back to portrait (the tab bar only exists there), then
+  /// re-enables all orientations so the user can rotate again later.
+  Future<void> _returnToPortrait() async {
+    await SystemChrome.setPreferredOrientations(
+      const [DeviceOrientation.portraitUp],
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+    await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+  }
+}
+
+/// Toasts anchored to the top of the screen: a vertical stack in portrait,
+/// a horizontal run in landscape (spec §12).
+class _ToastOverlay extends StatelessWidget {
+  const _ToastOverlay({required this.landscape});
+
+  final bool landscape;
+
+  @override
+  Widget build(BuildContext context) {
+    final sim = context.watch<SimulationController>();
+
+    return IgnorePointer(
+      child: ValueListenableBuilder<List<AppToast>>(
+        valueListenable: sim.toasts,
+        builder: (context, toasts, _) {
+          if (toasts.isEmpty) return const SizedBox.shrink();
+          final chips = [for (final toast in toasts) _ToastChip(toast: toast)];
+          if (landscape) {
+            return Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: chips,
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var i = 0; i < chips.length; i++) ...[
+                if (i > 0) const SizedBox(height: 6),
+                chips[i],
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _ToastChip extends StatelessWidget {
+  const _ToastChip({required this.toast});
+
+  final AppToast toast;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: toast.error ? Colors.red.shade700 : Colors.green.shade700,
+      borderRadius: BorderRadius.circular(10),
+      elevation: 4,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              toast.error ? Icons.error_outline : Icons.check_circle_outline,
+              size: 16,
+              color: Colors.white,
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                toast.message,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
