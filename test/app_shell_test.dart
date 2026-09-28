@@ -2,18 +2,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
-import 'package:mock_location_app/controllers/movement_controller.dart';
-import 'package:mock_location_app/controllers/simulation_controller.dart';
-import 'package:mock_location_app/main.dart';
-import 'package:mock_location_app/screens/camera_screen.dart';
-import 'package:mock_location_app/screens/home_shell.dart';
-import 'package:mock_location_app/screens/map_screen.dart';
-import 'package:mock_location_app/screens/settings_screen.dart';
-import 'package:mock_location_app/widgets/autopilot_panel.dart';
-import 'package:mock_location_app/widgets/gps_stamp_overlay.dart';
-import 'package:mock_location_app/widgets/movement_controls.dart';
-import 'package:mock_location_app/widgets/vehicle_marker.dart';
-import 'package:mock_location_app/widgets/vehicle_selector.dart';
+import 'package:relocation/controllers/movement_controller.dart';
+import 'package:relocation/controllers/simulation_controller.dart';
+import 'package:relocation/main.dart';
+import 'package:relocation/screens/camera_screen.dart';
+import 'package:relocation/screens/home_shell.dart';
+import 'package:relocation/screens/map_screen.dart';
+import 'package:relocation/screens/settings_screen.dart';
+import 'package:relocation/widgets/autopilot_panel.dart';
+import 'package:relocation/widgets/gps_stamp_overlay.dart';
+import 'package:relocation/widgets/movement_controls.dart';
+import 'package:relocation/widgets/vehicle_marker.dart';
+import 'package:relocation/widgets/vehicle_selector.dart';
 import 'package:provider/provider.dart';
 
 void main() {
@@ -144,7 +144,7 @@ void main() {
     expect(find.byType(MovementControls), findsOneWidget);
     expect(find.byType(VehicleSelector), findsOneWidget);
     // Off-stage tabs are hidden by IndexedStack.
-    expect(find.text('Mock Location Tester'), findsNothing);
+    expect(find.text('Relocation'), findsNothing);
     expect(find.text('Publish interval'), findsNothing);
 
     await disposeApp(tester);
@@ -154,13 +154,13 @@ void main() {
     await pumpApp(tester);
 
     await tapNav(tester, 'Override');
-    expect(find.text('Mock Location Tester'), findsOneWidget);
+    expect(find.text('Relocation'), findsOneWidget);
     expect(find.text('Map (test placeholder)'), findsNothing);
 
     await tapNav(tester, 'Settings');
     expect(find.text('Publish interval'), findsOneWidget);
     expect(find.text('Permissions & device'), findsOneWidget);
-    expect(find.text('Mock Location Tester'), findsNothing);
+    expect(find.text('Relocation'), findsNothing);
 
     await tapNav(tester, 'Map');
     expect(find.text('Map (test placeholder)'), findsOneWidget);

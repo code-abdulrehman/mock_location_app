@@ -206,8 +206,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                     ),
                     const SizedBox(height: 4),
                     const Text(
-                      'How often the simulated fix is pushed to the mock '
-                      'location service (default 2500 ms).',
+                      'How often the simulated fix is pushed to the '
+                      'relocation service (default 2500 ms).',
                       style: TextStyle(fontSize: 12, color: Colors.black54),
                     ),
                     const SizedBox(height: 8),
@@ -315,7 +315,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                     final hasFix = sim.current.latitude != 0 ||
                         sim.current.longitude != 0;
                     final source = sim.mockActive
-                        ? 'Mock location (active)'
+                        ? 'Relocation (active)'
                         : (sim.realDeviceLocation != null
                             ? 'Real device location'
                             : 'Default');
@@ -333,7 +333,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                         const SizedBox(height: 4),
                         const Text(
                           'Reset snaps the simulated position back to your '
-                          'real location (a running mock session is re-synced '
+                          'real location (a running session is re-synced '
                           'in place).',
                           style: TextStyle(
                             fontSize: 12,
@@ -434,10 +434,10 @@ class _SettingsScreenState extends State<SettingsScreen>
                   children: [
                     _infoRow('Location permission', _locationPermission),
                     _infoRow('Camera permission', _cameraPermission),
-                    _infoRow('Mock location app',
+                    _infoRow('Selected app',
                         _mockAppSelected ? 'SELECTED' : 'NOT SELECTED'),
                     _infoRow(
-                        'Mock service', _mockActive ? 'ON' : 'OFF'),
+                        'Relocation service', _mockActive ? 'ON' : 'OFF'),
                     const SizedBox(height: 12),
                     Row(
                       children: [

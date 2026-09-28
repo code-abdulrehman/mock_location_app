@@ -91,7 +91,7 @@ class SimulationConstants {
   ];
 
   static const String overpassUserAgent =
-      'MockLocationTester/1.0 (open source GPS simulation app)';
+      'Relocation/1.0 (open source GPS simulation app)';
 
   /// Road cells are ~1.1 deg x 1.1 deg boxes keyed by their south-west corner.
   static const double roadCellDegrees = 0.01;

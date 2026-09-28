@@ -62,7 +62,7 @@ class SimulationService {
       lastError = e.message ?? e.code;
     } on MissingPluginException {
       // Test environment: no native side, keep the loop harmless.
-      lastError = 'Mock location channel unavailable';
+      lastError = 'Location channel unavailable';
     }
   }
 

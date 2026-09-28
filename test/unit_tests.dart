@@ -4,16 +4,16 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
-import 'package:mock_location_app/config/simulation_constants.dart';
-import 'package:mock_location_app/controllers/movement_controller.dart';
-import 'package:mock_location_app/controllers/simulation_controller.dart';
-import 'package:mock_location_app/models/road_segment.dart';
-import 'package:mock_location_app/models/simulated_location.dart';
-import 'package:mock_location_app/models/vehicle_config.dart';
-import 'package:mock_location_app/models/vehicle_type.dart';
-import 'package:mock_location_app/services/camera_stamp_composer.dart';
-import 'package:mock_location_app/services/map_search_service.dart';
-import 'package:mock_location_app/services/road_matching_service.dart';
+import 'package:relocation/config/simulation_constants.dart';
+import 'package:relocation/controllers/movement_controller.dart';
+import 'package:relocation/controllers/simulation_controller.dart';
+import 'package:relocation/models/road_segment.dart';
+import 'package:relocation/models/simulated_location.dart';
+import 'package:relocation/models/vehicle_config.dart';
+import 'package:relocation/models/vehicle_type.dart';
+import 'package:relocation/services/camera_stamp_composer.dart';
+import 'package:relocation/services/map_search_service.dart';
+import 'package:relocation/services/road_matching_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 RoadSegment segment(

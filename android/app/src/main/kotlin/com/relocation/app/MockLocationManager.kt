@@ -1,4 +1,4 @@
-package com.example.mock_location_app
+package com.relocation.app
 
 import android.Manifest
 import android.app.AppOpsManager
@@ -176,7 +176,7 @@ class MockLocationManager private constructor(context: Context) {
         running = true
         Log.i(
             TAG,
-            "Mock location started at $latitude, $longitude " +
+            "Relocation started at $latitude, $longitude " +
                 "(speed=${targetSpeed}m/s, bearing=$targetBearing)"
         )
     }
@@ -209,7 +209,7 @@ class MockLocationManager private constructor(context: Context) {
         targetBearing = normalizeBearing(bearingDegrees)
         targetAltitude = altitudeMeters
         publish()
-        Log.i(TAG, "Mock location updated to $latitude, $longitude")
+        Log.i(TAG, "Relocation updated to $latitude, $longitude")
     }
 
     /**
@@ -252,7 +252,7 @@ class MockLocationManager private constructor(context: Context) {
             }
             registered = false
         }
-        Log.i(TAG, "Mock location stopped")
+        Log.i(TAG, "Relocation stopped")
     }
 
     // ----------------------------------------------------------------- private
@@ -288,8 +288,8 @@ class MockLocationManager private constructor(context: Context) {
         }
         if (!isMockLocationAppSelected(context)) {
             throw SecurityException(
-                "App is not selected as the mock location app. " +
-                    "Developer Options -> Select mock location app"
+                "App is not selected as the location override app. " +
+                    "Developer Options -> pick this app"
             )
         }
     }
@@ -349,7 +349,7 @@ class MockLocationManager private constructor(context: Context) {
                 registerProvider()
                 locationManager.setTestProviderLocation(PROVIDER, location)
             } catch (retry: Exception) {
-                Log.e(TAG, "Unable to publish mock location", retry)
+                Log.e(TAG, "Unable to publish relocation fix", retry)
                 stop()
             }
         }

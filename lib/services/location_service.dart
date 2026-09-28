@@ -101,8 +101,8 @@ class LocationService {
     return result ?? false;
   }
 
-  /// Whether this app is currently selected as the device's mock location app
-  /// (Developer Options -> Select mock location app).
+  /// Whether this app is currently selected as the device's location
+  /// override app (Developer Options).
   static Future<bool> isMockLocationAppSelected() async {
     final result =
         await _channel.invokeMethod<bool>('isMockLocationAppSelected');

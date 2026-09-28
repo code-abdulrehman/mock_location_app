@@ -5,7 +5,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 /// Saves a composed photo into the device gallery (MediaStore on Android).
 ///
-/// Channel: com.example.mock_location_app/gallery
+/// Channel: com.relocation.app/gallery
 ///
 /// The native side decodes the PNG, compresses it to JPEG (quality 95) and
 /// inserts it into `Pictures/LocationStamp` — writes only complete files
@@ -13,7 +13,7 @@ import 'package:permission_handler/permission_handler.dart';
 /// returned path/URI exists only after the bytes are on disk.
 class GalleryService {
   static const MethodChannel _channel =
-      MethodChannel('com.example.mock_location_app/gallery');
+      MethodChannel('com.relocation.app/gallery');
 
   /// Saves [png] as `fileName` and returns the saved path/URI.
   /// Throws [PlatformException] when the save fails (including

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:mock_location_app/main.dart';
+import 'package:relocation/main.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -112,11 +112,11 @@ void main() {
   testWidgets('shows the current location and default inputs', (tester) async {
     await pumpOverrideTab(tester);
 
-    expect(find.text('Mock Location Tester'), findsOneWidget);
+    expect(find.text('Relocation'), findsOneWidget);
     // Latitude + longitude share a single line (user request).
     expect(find.text('24.860700, 67.001100'), findsOneWidget);
     expect(find.text('GRANTED'), findsOneWidget);
-    expect(find.text('Mock Location: OFF'), findsOneWidget);
+    expect(find.text('Relocation: OFF'), findsOneWidget);
 
     final latField = tester.widget<TextFormField>(
       find.widgetWithText(TextFormField, '24.8607'),
@@ -150,7 +150,7 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('starts mock location with the entered coordinates',
+  testWidgets('starts the relocation with the entered coordinates',
       (tester) async {
     await pumpOverrideTab(tester);
 
@@ -170,13 +170,13 @@ void main() {
     expect(arguments['latitude'], 24.8607);
     expect(arguments['longitude'], 67.0011);
 
-    expect(find.text('Mock Location: ON'), findsOneWidget);
+    expect(find.text('Relocation: ON'), findsOneWidget);
     expect(find.text('Update Coordinates'), findsOneWidget);
 
     await disposeApp(tester);
   });
 
-  testWidgets('stops a running mock location', (tester) async {
+  testWidgets('stops a running relocation', (tester) async {
     await pumpOverrideTab(tester);
 
     final primaryButton = find.widgetWithText(ElevatedButton, 'Change Location');
@@ -186,9 +186,9 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
 
-    expect(find.text('Mock Location: ON'), findsOneWidget);
+    expect(find.text('Relocation: ON'), findsOneWidget);
 
-    final stopButton = find.widgetWithText(ElevatedButton, 'Stop Mock');
+    final stopButton = find.widgetWithText(ElevatedButton, 'Stop Relocation');
     await tester.ensureVisible(stopButton);
     await tester.pump();
     await tester.tap(stopButton);
@@ -199,20 +199,20 @@ void main() {
       locationCalls.any((MethodCall call) => call.method == 'stopMockLocation'),
       isTrue,
     );
-    expect(find.text('Mock Location: OFF'), findsOneWidget);
+    expect(find.text('Relocation: OFF'), findsOneWidget);
     expect(find.text('Change Location'), findsOneWidget);
 
     await disposeApp(tester);
   });
 
-  testWidgets('warns when the app is not the selected mock location app',
+  testWidgets('warns when the app is not the selected override app',
       (tester) async {
     mockAppSelected = false;
     await pumpOverrideTab(tester);
 
     expect(find.text('NOT SELECTED'), findsOneWidget);
     expect(
-      find.text('Mock Location App Not Selected'),
+      find.text('Relocation App Not Selected'),
       findsOneWidget,
     );
     expect(

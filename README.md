@@ -1,4 +1,4 @@
-# Mock Location Tester
+# Relocation
 
 A Flutter + native Android (Kotlin) application for testing mock locations on a
 developer-controlled device.
@@ -46,16 +46,16 @@ with arrival notifications — all feeding the same native mock service.
 
 ### Phase 1 — manual override
 
-- Single screen: current location, permission status, mock status
+- Single screen: current location, permission status, relocation status
 - Latitude / longitude inputs with `-90..90` / `-180..180` validation
-- Start / update / stop mock location
+- Start / update / stop the relocation
 - Native Kotlin `MockLocationManager` built on `LocationManager` test providers
   (`addTestProvider` / `setTestProviderEnabled` / `setTestProviderLocation` /
   `removeTestProvider`)
 - Native foreground service (`foregroundServiceType="location"`) that keeps
   publishing the coordinates every 1000 ms while the app is backgrounded
 - Persistent low-importance notification while the simulation is running
-- Clear guidance when the app is not selected as the mock location app, with a
+- Clear guidance when the app is not selected as the location override app, with a
   button that opens Developer Options
 - No reboot receiver: the simulation never restarts by itself
 
@@ -97,7 +97,7 @@ test/
   widget_test.dart               # Phase 1 tab tests
   app_shell_test.dart            # Phase 2 shell/map/settings tests
   unit_tests.dart                # pure Dart tests (run explicitly, see below)
-android/app/src/main/kotlin/com/example/mock_location_app/
+android/app/src/main/kotlin/com/relocation/app/
   MainActivity.kt                # MethodChannel handlers + arrival notification
   MockLocationManager.kt         # test provider + publish loop
   MockLocationService.kt         # foreground service + notification
@@ -129,11 +129,11 @@ Error codes: `PERMISSION_DENIED`, `MOCK_APP_NOT_SELECTED`, `INVALID_ARGUMENT`,
 1. **Enable Developer Options** — `Settings → About phone` → tap *Build number*
    seven times.
 2. **Select the mock location app** — `Settings → Developer options →
-   Select mock location app → Mock Location Tester`.
+   pick this app as the location override app`.
 3. **Grant the location permission** when the app asks for it (Android 13+ also
    asks for notifications so the foreground-service notification is visible).
 
-The app shows `Mock Location App: NOT SELECTED` and an
+The app shows `Selected app: NOT SELECTED` and an
 **Open Developer Settings** button whenever step 2 has not been done.
 
 ## Build & install
@@ -187,11 +187,11 @@ flutter build apk --release
 | --- | --- |
 | First launch | Real coordinates (or `--` until the first fix), mock status `OFF` |
 | Location permission denied | Clear error, no service started |
-| Mock location app not selected | `NOT SELECTED` badge, instructions, Developer Settings button |
+| Override app not selected | `NOT SELECTED` badge, instructions, Developer Settings button |
 | Latitude `120` / longitude `200` | Inline validation error, nothing is sent natively |
 | Change Location | Service starts, notification appears, status `ON` |
 | Edit coordinates while running | `Update Coordinates` refreshes the running provider |
-| Stop Mock | Test provider removed, normal GPS restored, status `OFF` |
+| Stop Relocation | Test provider removed, normal GPS restored, status `OFF` |
 | App backgrounded | Foreground service keeps publishing every second |
 | App reopened | Status and coordinates refresh (3 s poll) |
 | Process killed / reboot | Simulation does **not** restart by itself |

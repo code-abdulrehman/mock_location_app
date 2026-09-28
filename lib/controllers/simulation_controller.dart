@@ -264,7 +264,7 @@ class SimulationController extends ChangeNotifier {
           errorCode: 'PERMISSION_DENIED',
           message:
               'Location permission is required. Enable it in system settings '
-              '(Apps -> Mock Location Tester -> Permissions -> Location).',
+              '(Apps -> Relocation -> Permissions -> Location).',
         );
       }
       await PermissionService.requestNotificationPermission();
@@ -275,9 +275,9 @@ class SimulationController extends ChangeNotifier {
         return OperationResult(
           success: false,
           errorCode: 'MOCK_APP_NOT_SELECTED',
-          message: 'This app is not selected as the mock location app.\n\n'
-              'Go to: Developer Options -> Select mock location app -> '
-              'select "Mock Location Tester", then press Change Location '
+          message: 'This app is not selected as the location override app.\n\n'
+              'Go to: Developer Options -> pick this app as the '
+              'location override app, then press Change Location '
               'again.',
           mockAppSelected: false,
         );
@@ -440,7 +440,7 @@ class SimulationController extends ChangeNotifier {
       return OperationResult(
         success: false,
         errorCode: e.code,
-        message: e.message ?? 'Unable to stop mock location',
+        message: e.message ?? 'Unable to stop relocation',
       );
     } catch (e) {
       _setState(_mockActive ? SimulationState.running : SimulationState.idle);

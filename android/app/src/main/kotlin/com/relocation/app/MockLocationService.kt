@@ -1,4 +1,4 @@
-package com.example.mock_location_app
+package com.relocation.app
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -78,7 +78,7 @@ class MockLocationService : Service() {
             Log.e(TAG, "Mock location not permitted", e)
             shutdown()
         } catch (e: IllegalArgumentException) {
-            Log.e(TAG, "Invalid mock location request", e)
+            Log.e(TAG, "Invalid relocation request", e)
             shutdown()
         }
 
@@ -120,10 +120,10 @@ class MockLocationService : Service() {
     private fun createNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Mock location",
+            "Relocation",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Shown while a mock location is being injected"
+            description = "Shown while a location override is running"
             setShowBadge(false)
         }
         val manager = getSystemService(NotificationManager::class.java)
@@ -147,7 +147,7 @@ class MockLocationService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Mock location active")
+            .setContentTitle("Relocation active")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setContentIntent(contentIntent)

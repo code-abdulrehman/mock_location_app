@@ -20,7 +20,7 @@ class MyApp extends StatelessWidget {
     return ChangeNotifierProvider<SimulationController>(
       create: (_) => SimulationController()..loadSettings(),
       child: MaterialApp(
-        title: 'Mock Location Tester',
+        title: 'Relocation',
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
           colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),

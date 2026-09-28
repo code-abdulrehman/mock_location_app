@@ -197,10 +197,10 @@ class _LocationScreenState extends State<LocationScreen> {
           final pos =
               '${coords.$1.toStringAsFixed(5)}, ${coords.$2.toStringAsFixed(5)}';
           infoMsg = result.startedSession
-              ? 'Mock location started at $pos'
+              ? 'Relocation started at $pos'
               : 'Coordinates updated to $pos';
         } else {
-          errorMsg = result.message ?? 'Unable to start mock location';
+          errorMsg = result.message ?? 'Unable to start relocation';
         }
       });
       if (result.errorCode == 'PERMISSION_DENIED') {
@@ -228,9 +228,9 @@ class _LocationScreenState extends State<LocationScreen> {
       setState(() {
         isMockActive = _simulation.mockActive;
         if (result.success) {
-          infoMsg = 'Mock location stopped. Normal location providers restored.';
+          infoMsg = 'Relocation stopped. Normal location providers restored.';
         } else {
-          errorMsg = result.message ?? 'Unable to stop mock location';
+          errorMsg = result.message ?? 'Unable to stop relocation';
         }
       });
     } finally {
@@ -268,7 +268,7 @@ class _LocationScreenState extends State<LocationScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Mock Location Tester'),
+        title: const Text('Relocation'),
         backgroundColor: Colors.deepPurple,
         foregroundColor: Colors.white,
         actions: [
@@ -299,10 +299,10 @@ class _LocationScreenState extends State<LocationScreen> {
                     ),
                     _infoRow('Permission Status', permissionText),
                     _infoRow(
-                      'Mock Location App',
+                      'Selected app',
                       mockAppSelected ? 'SELECTED' : 'NOT SELECTED',
                     ),
-                    _infoRow('Mock Status', isMockActive ? 'ON' : 'OFF'),
+                    _infoRow('Relocation status', isMockActive ? 'ON' : 'OFF'),
                   ],
                 ),
               ),
@@ -385,7 +385,7 @@ class _LocationScreenState extends State<LocationScreen> {
                         foregroundColor: Colors.white,
                         disabledBackgroundColor: Colors.red.shade100,
                       ),
-                      child: const Text('Stop Mock'),
+                      child: const Text('Stop Relocation'),
                     ),
                   ),
                 ],
@@ -403,7 +403,7 @@ class _LocationScreenState extends State<LocationScreen> {
                   ),
                 ),
                 child: Text(
-                  'Mock Location: ${isMockActive ? "ON" : "OFF"}',
+                  'Relocation: ${isMockActive ? "ON" : "OFF"}',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
@@ -415,18 +415,18 @@ class _LocationScreenState extends State<LocationScreen> {
               if (!mockAppSelected) ...[
                 const SizedBox(height: 16),
                 _card(
-                  title: 'Mock Location App Not Selected',
+                  title: 'Relocation App Not Selected',
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        'Android only allows a selected app to inject mock '
+                        'Android only lets one chosen app override '
                         'locations.\n\n'
                         '1. Enable Developer Options (tap Build number 7 times '
                         'in Settings -> About phone).\n'
                         '2. Open Developer Options.\n'
-                        '3. Tap "Select mock location app".\n'
-                        '4. Select "Mock Location Tester".',
+                        '3. Choose this app as the location override app.\n'
+                        '4. Come back and press Change Location.',
                       ),
                       const SizedBox(height: 12),
                       ElevatedButton.icon(

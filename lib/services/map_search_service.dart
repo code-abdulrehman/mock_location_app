@@ -72,7 +72,7 @@ class MapSearchService {
       'limit': '6',
     });
     final headers = const {
-      'User-Agent': 'MockLocationTester/1.0 (location override app)',
+      'User-Agent': 'Relocation/1.0 (location override app)',
     };
     final response = client != null
         ? await client.get(uri, headers: headers)

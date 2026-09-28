@@ -1,4 +1,4 @@
-package com.example.mock_location_app
+package com.relocation.app
 
 import android.Manifest
 import android.app.NotificationChannel
@@ -38,7 +38,7 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val CHANNEL_NAME = "com.example.location_override/location"
-        private const val GALLERY_CHANNEL = "com.example.mock_location_app/gallery"
+        private const val GALLERY_CHANNEL = "com.relocation.app/gallery"
         private const val LOCATION_TIMEOUT_MS = 10_000L
         private const val ARRIVAL_CHANNEL_ID = "arrival_channel"
         private const val ARRIVAL_NOTIFICATION_ID = 2001
@@ -121,9 +121,9 @@ class MainActivity : FlutterActivity() {
         if (!MockLocationManager.isMockLocationAppSelected(this)) {
             result.error(
                 "MOCK_APP_NOT_SELECTED",
-                "This app is not selected as the mock location app. " +
-                    "Go to Developer Options -> Select mock location app -> " +
-                    "select this application.",
+                "This app is not selected as the location override app. " +
+                    "Go to Developer Options -> pick this app as the " +
+                    "location override app.",
                 null
             )
             return
@@ -142,7 +142,7 @@ class MainActivity : FlutterActivity() {
             result.error(
                 "MOCK_APP_NOT_SELECTED",
                 e.message
-                    ?: "Android rejected the mock location. Select this app as the mock location app.",
+                    ?: "Android rejected the override. Select this app as the location override app.",
                 null
             )
             return
@@ -157,7 +157,7 @@ class MainActivity : FlutterActivity() {
             manager.stop()
             result.error(
                 "SERVICE_ERROR",
-                e.message ?: "Unable to start the mock location service",
+                e.message ?: "Unable to start the relocation service",
                 null
             )
             return
@@ -184,7 +184,7 @@ class MainActivity : FlutterActivity() {
             )
             MockLocationService.start(this, fix.latitude, fix.longitude)
         } catch (e: SecurityException) {
-            result.error("MOCK_APP_NOT_SELECTED", e.message ?: "Mock location denied", null)
+            result.error("MOCK_APP_NOT_SELECTED", e.message ?: "Location override denied", null)
             return
         } catch (e: IllegalArgumentException) {
             result.error("INVALID_ARGUMENT", e.message ?: "Invalid coordinates", null)
@@ -192,7 +192,7 @@ class MainActivity : FlutterActivity() {
         } catch (e: Exception) {
             result.error(
                 "SERVICE_ERROR",
-                e.message ?: "Unable to update the mock location",
+                e.message ?: "Unable to update the location",
                 null
             )
             return
@@ -207,7 +207,7 @@ class MainActivity : FlutterActivity() {
             MockLocationManager.getInstance(this).stop()
             result.success(true)
         } catch (e: Exception) {
-            result.error("SERVICE_ERROR", e.message ?: "Unable to stop mock location", null)
+            result.error("SERVICE_ERROR", e.message ?: "Unable to stop relocation", null)
         }
     }
 

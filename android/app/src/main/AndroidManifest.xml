@@ -3,8 +3,8 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
 
-    <!-- Lets Android list this app under Developer Options -> Select mock
-         location app. -->
+    <!-- Lets Android list this app under Developer Options as the app that
+         may override the device location. -->
     <uses-permission android:name="android.permission.ACCESS_MOCK_LOCATION"/>
 
     <!-- Required for the location foreground service. -->
@@ -21,7 +21,7 @@
         android:maxSdkVersion="28"/>
 
     <application
-        android:label="Mock Location Tester"
+        android:label="Relocation"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
