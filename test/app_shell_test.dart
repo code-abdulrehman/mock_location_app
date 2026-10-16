@@ -655,6 +655,46 @@ void main() {
     await disposeApp(tester);
   });
 
+  testWidgets('tab animation retains map state and stamp drawer slides', (
+    tester,
+  ) async {
+    await pumpApp(tester);
+    final mapState = tester.state(find.byType(MapScreen));
+    await tapNav(tester, 'Cam');
+    await tester.pumpAndSettle();
+    final drawer = find.descendant(
+      of: find.byType(CameraScreen),
+      matching: find.byType(AnimatedSlide),
+    );
+    expect(tester.widget<AnimatedSlide>(drawer).offset, const Offset(1, 0));
+    await tester.tap(find.byTooltip('Stamp settings'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    final translation = find.descendant(
+      of: drawer,
+      matching: find.byType(FractionalTranslation),
+    );
+    final midway = tester
+        .widget<FractionalTranslation>(translation)
+        .translation
+        .dx;
+    expect(midway, greaterThan(0));
+    expect(midway, lessThan(1));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<FractionalTranslation>(translation).translation,
+      Offset.zero,
+    );
+    await tester.tapAt(const Offset(5, 150));
+    await tester.pumpAndSettle();
+    expect(tester.widget<AnimatedSlide>(drawer).offset, const Offset(1, 0));
+    await tapNav(tester, 'Map');
+    await tester.pumpAndSettle();
+    expect(tester.state(find.byType(MapScreen)), same(mapState));
+    expect(tester.takeException(), isNull);
+    await disposeApp(tester);
+  });
+
   testWidgets('settings reset location returns to the real fix', (
     tester,
   ) async {
@@ -684,7 +724,9 @@ void main() {
     await disposeApp(tester);
   });
   for (final size in [const Size(320, 700), const Size(800, 1200)]) {
-    testWidgets('layout fits ${size.width.toInt()} px portrait screen', (tester) async {
+    testWidgets('layout fits ${size.width.toInt()} px portrait screen', (
+      tester,
+    ) async {
       await pumpApp(tester, size: size);
       expect(tester.takeException(), isNull);
       await tapNav(tester, 'Virtual Camera');
@@ -697,5 +739,4 @@ void main() {
       await disposeApp(tester);
     });
   }
-
 }

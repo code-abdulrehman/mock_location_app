@@ -84,6 +84,7 @@ class VirtualCameraBridge(private val activity: Activity) {
                     } catch (_: RuntimeException) { finishCapture(Result.failure(IllegalStateException("Capture service unavailable"))) }
                 }
             }
+            "targetApps" -> background(result) { TargetAppCatalog(activity).list() }
             "capabilities" -> background(result) { CameraCapabilityDetector(activity).detect() }
             "setupStatus" -> result.success(mapOf(
                 "legacyStorage" to (Build.VERSION.SDK_INT < 29),

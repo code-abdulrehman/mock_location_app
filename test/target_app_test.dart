@@ -1,8 +1,80 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:relocation/feature/virtualcamera/virtual_camera_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:relocation/feature/virtualcamera/target_app_screen.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          virtualCameraChannel,
+          (call) async => [
+            {'label': 'WhatsApp', 'package': 'com.whatsapp'},
+            {'label': 'Camera', 'package': 'com.example.camera'},
+          ],
+        );
+  });
+  tearDown(
+    () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(virtualCameraChannel, null),
+  );
+
+  testWidgets('native app selection persists without claiming replacement', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const MaterialApp(home: TargetAppScreen()));
+    await tester.pumpAndSettle();
+    expect(find.text('WhatsApp'), findsOneWidget);
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'WhatsApp'));
+    await tester.pumpAndSettle();
+    expect(await TargetAppManager().load(), ['com.whatsapp']);
+    expect(
+      find.textContaining('Camera replacement unavailable'),
+      findsOneWidget,
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Search apps'),
+      'Camera',
+    );
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(CheckboxListTile, 'WhatsApp'), findsNothing);
+    expect(find.widgetWithText(CheckboxListTile, 'Camera'), findsOneWidget);
+  });
+
+  testWidgets(
+    'catalog failure keeps manual selection and internal fallback available',
+    (tester) async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            virtualCameraChannel,
+            (call) async => throw PlatformException(code: 'UNAVAILABLE'),
+          );
+      await tester.pumpWidget(const MaterialApp(home: TargetAppScreen()));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Installed apps unavailable'), findsOneWidget);
+      expect(find.text('Use internal simulator'), findsOneWidget);
+      await tester.tap(find.text('Add package manually'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Package name'),
+        'com.example.camera',
+      );
+      tester.testTextInput.hide();
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.widgetWithText(FilledButton, 'Add target'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add target'));
+      await tester.pumpAndSettle();
+      expect(await TargetAppManager().load(), ['com.example.camera']);
+    },
+  );
+
   test('target packages validate and persist without enabling hooks', () async {
     SharedPreferences.setMockInitialValues({});
     expect(TargetAppManager.validPackage('com.example.camera'), true);

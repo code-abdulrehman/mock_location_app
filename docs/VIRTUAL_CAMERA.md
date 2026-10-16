@@ -33,8 +33,11 @@ external camera replacement.
 `lib/feature/virtualcamera/virtual_camera_controller.dart` owns persistent
 configuration, media selection state, error recovery and backend capability
 boundaries. `virtual_camera_screen.dart` owns lifecycle-aware presentation and
-video playback. `target_app_screen.dart` stores manually entered package names;
-external targets are explicitly disabled until a verified backend exists.
+video playback. `target_app_screen.dart` loads native launchable-app discovery,
+filters by app name/package, and stores explicitly selected or manually entered
+packages. These records do not activate camera replacement. The native catalog
+uses a launcher-intent visibility query, without QUERY_ALL_PACKAGES or privileges.
+The internal simulator remains the supported fallback inside Relocation.
 
 Kotlin in `android/app/src/main/kotlin/com/relocation/app/virtualcamera/` handles
 Android operations behind a separate `com.relocation.app/virtual_camera` channel:

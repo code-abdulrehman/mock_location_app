@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 
 import '../controllers/simulation_controller.dart';
 import '../services/camera_stamp_composer.dart';
+import '../services/camera_session.dart';
 import '../services/gallery_service.dart';
 import '../services/location_service.dart';
 import '../services/map_service.dart';
@@ -44,17 +45,33 @@ class _CameraScreenState extends State<CameraScreen>
       Platform.environment.containsKey('FLUTTER_TEST');
 
   static const List<String> _months = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
   ];
 
   late final SimulationController _sim;
 
-  CameraController? _camera;
+  late final CameraSession<CameraController> _session;
+  CameraController? get _camera => _session.value;
   List<CameraDescription> _cameras = const [];
   int _cameraIndex = 0;
-  bool _cameraTried = false;
-  String? _cameraError;
+  String? _captureError;
+  bool _foreground = true;
+  String? get _cameraError =>
+      _captureError ??
+      (_session.error == null
+          ? null
+          : 'Camera could not start. Tap Retry camera.');
   MapLibreMapController? _miniMap;
 
   bool _panelOpen = false;
@@ -84,6 +101,10 @@ class _CameraScreenState extends State<CameraScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _session = CameraSession(
+      open: _initializeCamera,
+      release: (c) => c.dispose(),
+    )..addListener(_cameraChanged);
     _sim = context.read<SimulationController>();
     _seedFromCenter();
     _sim.fix.addListener(_onFixChanged);
@@ -104,11 +125,11 @@ class _CameraScreenState extends State<CameraScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
       unawaited(_disposeCamera());
     } else if (state == AppLifecycleState.resumed && widget.visible) {
-      _cameraTried = false;
       _scheduleCameraStart();
     }
   }
@@ -117,7 +138,8 @@ class _CameraScreenState extends State<CameraScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _sim.fix.removeListener(_onFixChanged);
-    unawaited(_disposeCamera());
+    _session.removeListener(_cameraChanged);
+    _session.dispose();
     _latField.dispose();
     _lngField.dispose();
     super.dispose();
@@ -131,76 +153,55 @@ class _CameraScreenState extends State<CameraScreen>
     });
   }
 
-  Future<void> _startCamera() async {
-    if (_inFlutterTest || _cameraTried) return;
-    _cameraTried = true;
-    final granted = await PermissionService.requestCameraPermission();
-    if (!granted || !mounted || !widget.visible) {
-      if (!granted && mounted) {
-        setState(() => _cameraError = 'Camera permission denied');
-      }
-      return;
-    }
-    try {
-      _cameras = await availableCameras();
-      if (_cameras.isEmpty) {
-        setState(() => _cameraError = 'No camera available on this device');
-        return;
-      }
-      await _openCamera();
-    } catch (_) {
-      setState(
-        () => _cameraError = 'Camera unavailable — stamps still work',
-      );
-    }
+  void _cameraChanged() {
+    if (mounted) setState(() {});
   }
 
-  /// Initializes the camera at the maximum supported resolution (spec §7:
-  /// the saved picture must keep full quality, never a preview-sized frame).
-  Future<void> _openCamera() async {
-    final chosen = _cameras[_cameraIndex % _cameras.length];
-    final controller = CameraController(
-      chosen,
-      ResolutionPreset.max,
-      enableAudio: false,
-    );
-    await controller.initialize();
-    if (!mounted || !widget.visible) {
-      try {
-        await controller.dispose();
-      } catch (_) {}
-      return;
+  Future<void> _startCamera() async {
+    if (_inFlutterTest || !mounted || !widget.visible || !_foreground) return;
+    _captureError = null;
+    await _session.start();
+  }
+
+  Future<CameraController> _initializeCamera() async {
+    final granted = await PermissionService.requestCameraPermission();
+    if (!granted) throw StateError('Camera permission denied');
+    if (!mounted || !widget.visible || !_foreground) {
+      throw StateError('Camera session paused');
     }
-    setState(() {
-      _camera = controller;
-      _cameraError = null;
-    });
+    _cameras = await availableCameras();
+    if (_cameras.isEmpty) throw StateError('No camera available');
+    final chosen = _cameras[_cameraIndex % _cameras.length];
+    // Some CameraX devices cannot negotiate the maximum stream on first open.
+    // Dispose a failed native session fully before trying a supported high preset.
+    for (final resolution in [ResolutionPreset.max, ResolutionPreset.high]) {
+      final controller = CameraController(
+        chosen,
+        resolution,
+        enableAudio: false,
+      );
+      try {
+        await controller.initialize();
+        return controller;
+      } catch (_) {
+        try {
+          await controller.dispose();
+        } catch (_) {}
+        if (resolution == ResolutionPreset.high) rethrow;
+      }
+    }
+    throw StateError('Camera unavailable');
   }
 
   Future<void> _flipCamera() async {
-    if (_cameras.length < 2 || _capturing) return;
-    setState(() => _camera = null);
+    if (_cameras.length < 2 || _capturing || _session.loading) return;
     await _disposeCamera();
+    if (!mounted || !widget.visible || !_foreground) return;
     _cameraIndex = (_cameraIndex + 1) % _cameras.length;
-    try {
-      await _openCamera();
-    } catch (_) {
-      if (mounted) {
-        setState(() => _cameraError = 'Camera unavailable — stamps still work');
-      }
-    }
+    await _startCamera();
   }
 
-  Future<void> _disposeCamera() async {
-    final controller = _camera;
-    _camera = null;
-    if (controller == null) return;
-    try {
-      await controller.dispose();
-    } catch (_) {
-      // The platform side may already be gone.
-    }
-  }
+  Future<void> _disposeCamera() => _session.stop();
 
   // ------------------------------------------------------------------ state
 
@@ -211,12 +212,12 @@ class _CameraScreenState extends State<CameraScreen>
   DateTime get _when => _manualWhen ?? DateTime.now();
 
   StampOptions get _stampOptions => StampOptions(
-        enabled: _sim.stampEnabled,
-        showMap: _sim.stampShowMap,
-        showCoordinates: _sim.stampShowCoords,
-        showAddress: _sim.stampShowAddress,
-        showDateTime: _sim.stampShowDateTime,
-      );
+    enabled: _sim.stampEnabled,
+    showMap: _sim.stampShowMap,
+    showCoordinates: _sim.stampShowCoords,
+    showAddress: _sim.stampShowAddress,
+    showDateTime: _sim.stampShowDateTime,
+  );
 
   /// The stamp content for the CURRENT moment. Called once at capture time,
   /// so the frozen copy can never drift from what was on screen.
@@ -351,7 +352,7 @@ class _CameraScreenState extends State<CameraScreen>
     }
     setState(() {
       _capturing = true;
-      _cameraError = null;
+      _captureError = null;
     });
     try {
       // 1. Freeze the stamp data at the capture moment.
@@ -462,13 +463,27 @@ class _CameraScreenState extends State<CameraScreen>
                   child: const ColoredBox(color: Colors.transparent),
                 ),
               ),
-              Positioned(
-                top: 0,
-                bottom: 0,
-                right: 0,
-                child: _buildPanel(context),
-              ),
             ],
+            Positioned(
+              key: const ValueKey('stamp-settings-drawer'),
+              top: 0,
+              bottom: 0,
+              right: 0,
+              child: IgnorePointer(
+                ignoring: !_panelOpen,
+                child: ExcludeSemantics(
+                  excluding: !_panelOpen,
+                  child: AnimatedSlide(
+                    offset: _panelOpen ? Offset.zero : const Offset(1, 0),
+                    duration: MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : const Duration(milliseconds: 240),
+                    curve: Curves.easeOutCubic,
+                    child: _buildPanel(context),
+                  ),
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -502,10 +517,7 @@ class _CameraScreenState extends State<CameraScreen>
   Widget _buildPortraitViewfinder() {
     // Aspect box, centered: never stretched, letterboxed by the black stage.
     return Center(
-      child: AspectRatio(
-        aspectRatio: 3 / 4,
-        child: _buildPreviewStack(),
-      ),
+      child: AspectRatio(aspectRatio: 3 / 4, child: _buildPreviewStack()),
     );
   }
 
@@ -528,8 +540,9 @@ class _CameraScreenState extends State<CameraScreen>
             child: GpsStampOverlay(
               data: _stampData(),
               options: options,
-              mapChild:
-                  options.enabled && options.showMap ? _buildMiniMap() : null,
+              mapChild: options.enabled && options.showMap
+                  ? _buildMiniMap()
+                  : null,
             ),
           ),
         if (_capturing)
@@ -549,8 +562,11 @@ class _CameraScreenState extends State<CameraScreen>
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                 child: Row(
                   children: [
-                    const Icon(Icons.error_outline,
-                        size: 14, color: Colors.amber),
+                    const Icon(
+                      Icons.error_outline,
+                      size: 14,
+                      color: Colors.amber,
+                    ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
@@ -601,19 +617,33 @@ class _CameraScreenState extends State<CameraScreen>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.photo_camera_outlined,
-              size: 36, color: Colors.white24),
+          const Icon(
+            Icons.photo_camera_outlined,
+            size: 36,
+            color: Colors.white24,
+          ),
           const SizedBox(height: 6),
+          if (_session.loading)
+            const Padding(
+              padding: EdgeInsets.all(12),
+              child: CircularProgressIndicator(),
+            ),
           Text(
             _inFlutterTest
                 ? 'Camera preview (test placeholder)'
                 : (_cameraError ??
-                    (_cameraTried
-                        ? 'Camera unavailable — stamps still work'
-                        : 'Starting camera…')),
+                      (_session.loading
+                          ? 'Starting camera…'
+                          : 'Camera paused')),
             textAlign: TextAlign.center,
             style: const TextStyle(color: Colors.white54, fontSize: 11),
           ),
+          if (!_inFlutterTest && !_session.loading && _cameraError != null)
+            TextButton.icon(
+              onPressed: _startCamera,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry camera'),
+            ),
         ],
       ),
     );
@@ -659,9 +689,7 @@ class _CameraScreenState extends State<CameraScreen>
                       Icons.location_on,
                       size: 22,
                       color: Colors.redAccent,
-                      shadows: [
-                        Shadow(color: Colors.black54, blurRadius: 4),
-                      ],
+                      shadows: [Shadow(color: Colors.black54, blurRadius: 4)],
                     ),
                   ),
                 ),
@@ -684,24 +712,25 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   List<Widget> _leadingControls() => [
-        if (_cameras.length > 1)
-          _roundButton(Icons.cameraswitch, 'Switch camera', _flipCamera),
-        _roundButton(
-          Icons.tune,
-          'Stamp settings',
-          () => setState(() => _panelOpen = !_panelOpen),
-        ),
-      ];
+    if (_cameras.length > 1)
+      _roundButton(
+        Icons.cameraswitch,
+        'Switch camera',
+        _session.loading || _capturing ? null : _flipCamera,
+      ),
+    _roundButton(
+      Icons.tune,
+      'Stamp settings',
+      () => setState(() => _panelOpen = !_panelOpen),
+    ),
+  ];
 
   Widget _captureControl() {
     if (_captured != null) {
       return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          OutlinedButton(
-            onPressed: _retake,
-            child: const Text('Retake'),
-          ),
+          OutlinedButton(onPressed: _retake, child: const Text('Retake')),
           if (_saveFailed) ...[
             const SizedBox(width: 8),
             FilledButton(
@@ -718,7 +747,9 @@ class _CameraScreenState extends State<CameraScreen>
         width: 64,
         height: 64,
         child: FilledButton(
-          onPressed: _capturing ? null : _capture,
+          onPressed: _capturing || _session.loading || _camera == null
+              ? null
+              : _capture,
           style: FilledButton.styleFrom(
             padding: EdgeInsets.zero,
             shape: const CircleBorder(),
@@ -736,19 +767,19 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   Widget _trailingControls() => Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Text(
-            'Current',
-            style: TextStyle(fontSize: 11, color: Colors.white70),
-          ),
-          Switch(
-            value: _useCurrentLocation,
-            onChanged: _setUseCurrentLocation,
-            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          ),
-        ],
-      );
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      const Text(
+        'Current',
+        style: TextStyle(fontSize: 11, color: Colors.white70),
+      ),
+      Switch(
+        value: _useCurrentLocation,
+        onChanged: _setUseCurrentLocation,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+    ],
+  );
 
   /// Save/failed status line shown under the preview after a capture.
   Widget? _captureStatus() {
@@ -821,10 +852,7 @@ class _CameraScreenState extends State<CameraScreen>
           Center(child: _captureControl()),
           const Spacer(),
           _captureStatus() ?? const SizedBox.shrink(),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            child: _trailingControls(),
-          ),
+          FittedBox(fit: BoxFit.scaleDown, child: _trailingControls()),
         ],
       ),
     );
@@ -841,170 +869,180 @@ class _CameraScreenState extends State<CameraScreen>
       decoration: BoxDecoration(
         color: scheme.surface,
         border: Border(left: BorderSide(color: scheme.outlineVariant)),
-        boxShadow: const [
-          BoxShadow(color: Colors.black26, blurRadius: 8),
-        ],
+        boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 8)],
       ),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(12),
-        child: Form(
-          key: _panelFormKey,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text(
-                'Stamp settings',
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _latField,
-                enabled: !_useCurrentLocation,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                  signed: true,
+      child: Material(
+        color: scheme.surface,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(12),
+          child: Form(
+            key: _panelFormKey,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Stamp settings',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
                 ),
-                decoration: const InputDecoration(
-                  labelText: 'Latitude',
-                  hintText: '-90 to 90',
-                  isDense: true,
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _latField,
+                  enabled: !_useCurrentLocation,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                    signed: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'Latitude',
+                    hintText: '-90 to 90',
+                    isDense: true,
+                  ),
+                  validator: (value) {
+                    final parsed = double.tryParse((value ?? '').trim());
+                    if (parsed == null) return 'Enter a number';
+                    if (parsed < -90 || parsed > 90) return 'Must be -90 to 90';
+                    return null;
+                  },
                 ),
-                validator: (value) {
-                  final parsed = double.tryParse((value ?? '').trim());
-                  if (parsed == null) return 'Enter a number';
-                  if (parsed < -90 || parsed > 90) return 'Must be -90 to 90';
-                  return null;
-                },
-              ),
-              const SizedBox(height: 8),
-              TextFormField(
-                controller: _lngField,
-                enabled: !_useCurrentLocation,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                  signed: true,
+                const SizedBox(height: 8),
+                TextFormField(
+                  controller: _lngField,
+                  enabled: !_useCurrentLocation,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                    signed: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'Longitude',
+                    hintText: '-180 to 180',
+                    isDense: true,
+                  ),
+                  validator: (value) {
+                    final parsed = double.tryParse((value ?? '').trim());
+                    if (parsed == null) return 'Enter a number';
+                    if (parsed < -180 || parsed > 180) {
+                      return 'Must be -180 to 180';
+                    }
+                    return null;
+                  },
                 ),
-                decoration: const InputDecoration(
-                  labelText: 'Longitude',
-                  hintText: '-180 to 180',
-                  isDense: true,
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: _pickDate,
+                  icon: const Icon(Icons.event, size: 16),
+                  label: Text(
+                    '${_padded(_when.day)} '
+                    '${_months[_when.month - 1]} ${_when.year}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
-                validator: (value) {
-                  final parsed = double.tryParse((value ?? '').trim());
-                  if (parsed == null) return 'Enter a number';
-                  if (parsed < -180 || parsed > 180) {
-                    return 'Must be -180 to 180';
-                  }
-                  return null;
-                },
-              ),
-              const SizedBox(height: 10),
-              OutlinedButton.icon(
-                onPressed: _pickDate,
-                icon: const Icon(Icons.event, size: 16),
-                label: Text(
-                  '${_padded(_when.day)} '
-                  '${_months[_when.month - 1]} ${_when.year}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: _pickTime,
+                  icon: const Icon(Icons.schedule, size: 16),
+                  label: Text(
+                    '${_padded(_when.hour)}:${_padded(_when.minute)}',
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              OutlinedButton.icon(
-                onPressed: _pickTime,
-                icon: const Icon(Icons.schedule, size: 16),
-                label: Text(
-                  '${_padded(_when.hour)}:${_padded(_when.minute)}',
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  onPressed: () => _setUseCurrentLocation(true),
+                  icon: const Icon(Icons.my_location, size: 16),
+                  label: const Text('Use current'),
                 ),
-              ),
-              const SizedBox(height: 12),
-              FilledButton.icon(
-                onPressed: () => _setUseCurrentLocation(true),
-                icon: const Icon(Icons.my_location, size: 16),
-                label: const Text('Use current'),
-              ),
-              const SizedBox(height: 8),
-              OutlinedButton(
-                onPressed: _applyPanel,
-                child: const Text('Apply'),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      'Current location',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12),
+                const SizedBox(height: 8),
+                OutlinedButton(
+                  onPressed: _applyPanel,
+                  child: const Text('Apply'),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Current location',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12),
+                      ),
                     ),
+                    Switch(
+                      value: _useCurrentLocation,
+                      onChanged: _setUseCurrentLocation,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                  ],
+                ),
+                const Divider(height: 20),
+                const Text(
+                  'GPS stamp on photo',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                ),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'GPS stamp',
+                    style: TextStyle(fontSize: 13),
                   ),
-                  Switch(
-                    value: _useCurrentLocation,
-                    onChanged: _setUseCurrentLocation,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  value: sim.stampEnabled,
+                  onChanged: (value) {
+                    sim.setStampEnabled(value);
+                    setState(() {});
+                  },
+                ),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Map thumbnail',
+                    style: TextStyle(fontSize: 13),
                   ),
-                ],
-              ),
-              const Divider(height: 20),
-              const Text(
-                'GPS stamp on photo',
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-              ),
-              SwitchListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title: const Text('GPS stamp', style: TextStyle(fontSize: 13)),
-                value: sim.stampEnabled,
-                onChanged: (value) {
-                  sim.setStampEnabled(value);
-                  setState(() {});
-                },
-              ),
-              SwitchListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title:
-                    const Text('Map thumbnail', style: TextStyle(fontSize: 13)),
-                value: sim.stampShowMap,
-                onChanged: (value) {
-                  sim.setStampShowMap(value);
-                  setState(() {});
-                },
-              ),
-              SwitchListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title:
-                    const Text('Coordinates', style: TextStyle(fontSize: 13)),
-                value: sim.stampShowCoords,
-                onChanged: (value) {
-                  sim.setStampShowCoords(value);
-                  setState(() {});
-                },
-              ),
-              SwitchListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Address', style: TextStyle(fontSize: 13)),
-                value: sim.stampShowAddress,
-                onChanged: (value) {
-                  sim.setStampShowAddress(value);
-                  setState(() {});
-                },
-              ),
-              SwitchListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title:
-                    const Text('Date & time', style: TextStyle(fontSize: 13)),
-                value: sim.stampShowDateTime,
-                onChanged: (value) {
-                  sim.setStampShowDateTime(value);
-                  setState(() {});
-                },
-              ),
-            ],
+                  value: sim.stampShowMap,
+                  onChanged: (value) {
+                    sim.setStampShowMap(value);
+                    setState(() {});
+                  },
+                ),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Coordinates',
+                    style: TextStyle(fontSize: 13),
+                  ),
+                  value: sim.stampShowCoords,
+                  onChanged: (value) {
+                    sim.setStampShowCoords(value);
+                    setState(() {});
+                  },
+                ),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Address', style: TextStyle(fontSize: 13)),
+                  value: sim.stampShowAddress,
+                  onChanged: (value) {
+                    sim.setStampShowAddress(value);
+                    setState(() {});
+                  },
+                ),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Date & time',
+                    style: TextStyle(fontSize: 13),
+                  ),
+                  value: sim.stampShowDateTime,
+                  onChanged: (value) {
+                    sim.setStampShowDateTime(value);
+                    setState(() {});
+                  },
+                ),
+              ],
+            ),
           ),
         ),
       ),

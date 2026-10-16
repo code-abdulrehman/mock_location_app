@@ -239,3 +239,17 @@ class FrameProcessingServiceTest {
         }
     }
 }
+
+
+@RunWith(AndroidJUnit4::class)
+class TargetAppCatalogTest {
+    @Test fun nativeCatalogReturnsUniqueLaunchablePackagesWithoutSelf() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val entries = TargetAppCatalog(context).list()
+        val packages = entries.map { it["package"]!! }
+        assertEquals(packages.size, packages.distinct().size)
+        assertFalse(packages.contains(context.packageName))
+        assertTrue(entries.all { !it["label"].isNullOrBlank() && it["package"]!!.contains(".") })
+        // Do not require social apps to be installed and do not launch targets.
+    }
+}

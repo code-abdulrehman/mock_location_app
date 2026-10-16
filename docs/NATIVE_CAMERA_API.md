@@ -90,3 +90,30 @@ AndroidJUnitRunner directly with am instrument -w. Do not run pm clear, uninstal
 factory reset, framework modification or grant privileged permissions. Test
 fixtures use separate test preference names and cache files; test-created gallery
 outputs are removed by the tests. Keep app and test APK signing consistent.
+
+
+## Target picker and physical Cam lifecycle follow-up
+
+`TargetAppCatalog.kt` uses Android PackageManager and the launcher intent to list
+user-visible installed apps. The picker searches names/packages and persists
+selections. Selected apps remain marked camera replacement unavailable. Selecting
+WhatsApp, Snapchat or an OEM camera cannot route fallback frames into that app;
+the fallback is Relocation's own simulator. No target apps are launched or modified.
+
+The separate physical GPS-stamp Cam tab still uses the existing camera plugin's
+native Android CameraX implementation. CameraSession serializes open/dispose,
+invalidates pending opens when the tab or app is hidden, disposes stale controllers,
+and allows reopening or retry after failure. Failed initialization disposes the
+controller before retrying the same lens with the high resolution preset; maximum
+resolution remains the first choice. A device requiring this fallback may produce
+a smaller real-camera photo. Startup displays a spinner rather than reporting an
+unavailable camera before initialization completes. Lens switching now releases
+the old controller before opening the next one.
+
+The stamp-settings drawer slides in/out and excludes hidden input/semantics.
+Bottom tabs fade/slide without replacing their IndexedStack children, retaining
+map state. Both transitions respect Android's reduced-animation setting. Purple
+remains the primary color in light/dark themes, alongside existing map/status
+accents. Host regression tests cover camera lifetime races, error/retry, target
+selection/search/catalog failure, a midway drawer animation frame, and retained
+map state. Real-device first-open behavior still needs confirmation over working ADB.

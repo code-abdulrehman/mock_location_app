@@ -26,13 +26,43 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> {
+class _HomeShellState extends State<HomeShell>
+    with SingleTickerProviderStateMixin {
   /// Map is the default tab.
   static const int _mapTab = 0;
   static const int _cameraTab = 2;
   static const int _settingsTab = 3;
 
   int _index = _mapTab;
+  late final AnimationController _transition = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 220),
+    value: 1,
+  );
+  late final Animation<double> _fade = Tween(
+    begin: 0.8,
+    end: 1.0,
+  ).animate(CurvedAnimation(parent: _transition, curve: Curves.easeOut));
+  late final Animation<Offset> _slide = Tween(
+    begin: const Offset(0.025, 0),
+    end: Offset.zero,
+  ).animate(CurvedAnimation(parent: _transition, curve: Curves.easeOutCubic));
+
+  void _selectTab(int value) {
+    if (value == _index) return;
+    setState(() => _index = value);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _transition.value = 1;
+    } else {
+      _transition.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _transition.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -47,7 +77,7 @@ class _HomeShellState extends State<HomeShell> {
 
     final navigationBar = NavigationBar(
       selectedIndex: _index,
-      onDestinationSelected: (value) => setState(() => _index = value),
+      onDestinationSelected: _selectTab,
       destinations: const [
         NavigationDestination(
           icon: Icon(Icons.map_outlined),
@@ -72,14 +102,22 @@ class _HomeShellState extends State<HomeShell> {
       ],
     );
 
-    final stack = IndexedStack(
-      index: _index,
-      children: [
-        const MapScreen(),
-        VirtualCameraScreen(visible: _index == 1),
-        CameraScreen(visible: _index == _cameraTab),
-        SettingsScreen(visible: _index == _settingsTab),
-      ],
+    // Keep the IndexedStack at a stable element path: transitions never
+    // recreate the map, discard settings, or duplicate camera ownership.
+    final stack = FadeTransition(
+      opacity: _fade,
+      child: SlideTransition(
+        position: _slide,
+        child: IndexedStack(
+          index: _index,
+          children: [
+            const MapScreen(),
+            VirtualCameraScreen(visible: _index == 1),
+            CameraScreen(visible: _index == _cameraTab),
+            SettingsScreen(visible: _index == _settingsTab),
+          ],
+        ),
+      ),
     );
 
     // Top-of-screen toasts (portrait: stacked vertically, landscape: laid

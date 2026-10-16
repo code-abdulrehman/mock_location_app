@@ -23,13 +23,19 @@ class MyApp extends StatelessWidget {
         title: 'Relocation',
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
-          colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
+          colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF7C3AED)),
+          navigationBarTheme: const NavigationBarThemeData(
+            indicatorColor: Color(0xFFEDE3FF),
+          ),
           useMaterial3: true,
         ),
         darkTheme: ThemeData(
           colorScheme: ColorScheme.fromSeed(
-            seedColor: Colors.deepPurple,
+            seedColor: const Color(0xFF7C3AED),
             brightness: Brightness.dark,
+          ),
+          navigationBarTheme: const NavigationBarThemeData(
+            indicatorColor: Color(0xFF4C287A),
           ),
           useMaterial3: true,
         ),
