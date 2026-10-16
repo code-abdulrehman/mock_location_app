@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:relocation/controllers/movement_controller.dart';
 import 'package:relocation/controllers/simulation_controller.dart';
 import 'package:relocation/main.dart';
+import 'package:relocation/feature/virtualcamera/virtual_camera_controller.dart';
+import 'package:relocation/feature/virtualcamera/virtual_camera_screen.dart';
 import 'package:relocation/screens/camera_screen.dart';
 import 'package:relocation/screens/home_shell.dart';
 import 'package:relocation/screens/map_screen.dart';
@@ -30,61 +33,71 @@ void main() {
   bool mockAppSelected = true;
 
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     mockRunning = false;
     mockAppSelected = true;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(virtualCameraChannel, (call) async {
+          if (call.method == 'setupStatus') {
+            return {'battery': true, 'developer': true};
+          }
+          if (call.method == 'capabilities') {
+            return {'externalAvailable': false};
+          }
+          return null;
+        });
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(locationChannel, (MethodCall call) async {
-      switch (call.method) {
-        case 'getCurrentLocation':
-          return <dynamic, dynamic>{
-            'latitude': 24.8607,
-            'longitude': 67.0011,
-            'accuracy': 5.0,
-            'provider': 'gps',
-            'isMock': mockRunning,
-            'time': 1700000000000,
-          };
-        case 'getMockLocationStatus':
-          return mockRunning;
-        case 'isMockLocationAppSelected':
-          return mockAppSelected;
-        case 'startMockLocation':
-        case 'updateMockLocation':
-          mockRunning = true;
-          return true;
-        case 'stopMockLocation':
-          mockRunning = false;
-          return true;
-        case 'openDeveloperSettings':
-          return true;
-        default:
-          return null;
-      }
-    });
+          switch (call.method) {
+            case 'getCurrentLocation':
+              return <dynamic, dynamic>{
+                'latitude': 24.8607,
+                'longitude': 67.0011,
+                'accuracy': 5.0,
+                'provider': 'gps',
+                'isMock': mockRunning,
+                'time': 1700000000000,
+              };
+            case 'getMockLocationStatus':
+              return mockRunning;
+            case 'isMockLocationAppSelected':
+              return mockAppSelected;
+            case 'startMockLocation':
+            case 'updateMockLocation':
+              mockRunning = true;
+              return true;
+            case 'stopMockLocation':
+              mockRunning = false;
+              return true;
+            case 'openDeveloperSettings':
+              return true;
+            default:
+              return null;
+          }
+        });
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(permissionChannel, (MethodCall call) async {
-      switch (call.method) {
-        case 'checkPermissionStatus':
-          return 1;
-        case 'requestPermissions':
-          final arguments =
-              (call.arguments as List<dynamic>? ?? <dynamic>[])
-                  .cast<int>();
-          return <int, int>{
-            for (final int permission in arguments) permission: 1,
-          };
-        case 'checkServiceStatus':
-          return 1;
-        case 'openAppSettings':
-          return true;
-        case 'shouldShowRequestPermissionRationale':
-          return false;
-        default:
-          return null;
-      }
-    });
+          switch (call.method) {
+            case 'checkPermissionStatus':
+              return 1;
+            case 'requestPermissions':
+              final arguments =
+                  (call.arguments as List<dynamic>? ?? <dynamic>[]).cast<int>();
+              return <int, int>{
+                for (final int permission in arguments) permission: 1,
+              };
+            case 'checkServiceStatus':
+              return 1;
+            case 'openAppSettings':
+              return true;
+            case 'shouldShowRequestPermissionRationale':
+              return false;
+            default:
+              return null;
+          }
+        });
   });
 
   tearDown(() {
@@ -96,10 +109,7 @@ void main() {
 
   /// Portrait phone by default: the tab bar and every overlay control only
   /// exist in portrait (landscape hides the shell entirely).
-  Future<void> pumpApp(
-    WidgetTester tester, {
-    Size? size,
-  }) async {
+  Future<void> pumpApp(WidgetTester tester, {Size? size}) async {
     tester.view.physicalSize = size ?? const Size(400, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -150,11 +160,13 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('navigates between Override, Map and Settings', (tester) async {
+  testWidgets('navigates between Virtual Camera, Map and Settings', (
+    tester,
+  ) async {
     await pumpApp(tester);
 
-    await tapNav(tester, 'Override');
-    expect(find.text('Relocation'), findsOneWidget);
+    await tapNav(tester, 'Virtual Camera');
+    expect(find.byType(VirtualCameraScreen), findsOneWidget);
     expect(find.text('Map (test placeholder)'), findsNothing);
 
     await tapNav(tester, 'Settings');
@@ -180,7 +192,7 @@ void main() {
     await tapNav(tester, 'Settings');
     expect(find.text('IDLE'), findsNothing);
 
-    await tapNav(tester, 'Override');
+    await tapNav(tester, 'Virtual Camera');
     expect(find.text('IDLE'), findsNothing);
 
     await disposeApp(tester);
@@ -209,8 +221,9 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('landscape hides the shell and offers back to portrait',
-      (tester) async {
+  testWidgets('landscape hides the shell and offers back to portrait', (
+    tester,
+  ) async {
     await pumpApp(tester, size: const Size(850, 400));
 
     // Spec: no tab bar / shell at all in landscape.
@@ -250,8 +263,9 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('long-press is inert while autopilot options are hidden',
-      (tester) async {
+  testWidgets('long-press is inert while autopilot options are hidden', (
+    tester,
+  ) async {
     await pumpApp(tester);
     final sim = controllerOf(tester, find.byType(MapScreen));
 
@@ -306,8 +320,9 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('settings tab persists interval, style and toggles',
-      (tester) async {
+  testWidgets('settings tab persists interval, style and toggles', (
+    tester,
+  ) async {
     await pumpApp(tester);
     await tapNav(tester, 'Settings');
     final sim = controllerOf(tester, find.byType(SettingsScreen));
@@ -368,8 +383,7 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('autopilot panel stays hidden without road data',
-      (tester) async {
+  testWidgets('autopilot panel stays hidden without road data', (tester) async {
     await pumpApp(tester);
     final sim = controllerOf(tester, find.byType(MapScreen));
 
@@ -387,8 +401,9 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('arrival toast is suppressed when toasts are disabled',
-      (tester) async {
+  testWidgets('arrival toast is suppressed when toasts are disabled', (
+    tester,
+  ) async {
     await pumpApp(tester);
     final sim = controllerOf(tester, find.byType(MapScreen));
 
@@ -408,8 +423,9 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('vehicle markers render from projected points after set',
-      (tester) async {
+  testWidgets('vehicle markers render from projected points after set', (
+    tester,
+  ) async {
     await pumpApp(tester);
     // The projection loop only runs with a real map controller; in the test
     // placeholder the markers are absent but the overlay widgets exist.
@@ -419,8 +435,9 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('my location button re-engages follow on the device fix',
-      (tester) async {
+  testWidgets('my location button re-engages follow on the device fix', (
+    tester,
+  ) async {
     await pumpApp(tester);
     final sim = controllerOf(tester, find.byType(MapScreen));
 
@@ -461,8 +478,9 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('map tap drops an editable pin, not an autopilot destination',
-      (tester) async {
+  testWidgets('map tap drops an editable pin, not an autopilot destination', (
+    tester,
+  ) async {
     await pumpApp(tester);
     final sim = controllerOf(tester, find.byType(MapScreen));
 
@@ -489,8 +507,9 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('"Set here" applies the dropped pin as the location',
-      (tester) async {
+  testWidgets('"Set here" applies the dropped pin as the location', (
+    tester,
+  ) async {
     await pumpApp(tester);
     final sim = controllerOf(tester, find.byType(MapScreen));
 
@@ -516,8 +535,9 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('search bar drops an editable pin from coordinates',
-      (tester) async {
+  testWidgets('search bar drops an editable pin from coordinates', (
+    tester,
+  ) async {
     await pumpApp(tester);
 
     // Google-Maps-style search lives in the top collapsible controls.
@@ -538,6 +558,7 @@ void main() {
     expect(find.text('Coordinates'), findsOneWidget);
 
     // Selecting the hit drops the editable pin (same flow as a map tap).
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Coordinates'));
     await tester.pump();
     expect(find.text('Coordinates'), findsNothing);
@@ -548,8 +569,9 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('controls without a road branch ignore presses and say why',
-      (tester) async {
+  testWidgets('controls without a road branch ignore presses and say why', (
+    tester,
+  ) async {
     await pumpApp(tester);
     final sim = controllerOf(tester, find.byType(MapScreen));
     final movement = sim.movement;
@@ -590,14 +612,15 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('fix pill copies the coordinates to the clipboard',
-      (tester) async {
+  testWidgets('fix pill copies the coordinates to the clipboard', (
+    tester,
+  ) async {
     // Clipboard goes over the platform channel; answer it silently.
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(SystemChannels.platform, (call) async {
-      if (call.method == 'Clipboard.setData') return null;
-      return null;
-    });
+          if (call.method == 'Clipboard.setData') return null;
+          return null;
+        });
     await pumpApp(tester);
 
     await tester.tap(find.byTooltip('Copy coordinates'));
@@ -632,8 +655,9 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('settings reset location returns to the real fix',
-      (tester) async {
+  testWidgets('settings reset location returns to the real fix', (
+    tester,
+  ) async {
     await pumpApp(tester);
     await tapNav(tester, 'Settings');
     final sim = controllerOf(tester, find.byType(SettingsScreen));
@@ -659,4 +683,19 @@ void main() {
     await flushSnackbars(tester);
     await disposeApp(tester);
   });
+  for (final size in [const Size(320, 700), const Size(800, 1200)]) {
+    testWidgets('layout fits ${size.width.toInt()} px portrait screen', (tester) async {
+      await pumpApp(tester, size: size);
+      expect(tester.takeException(), isNull);
+      await tapNav(tester, 'Virtual Camera');
+      await tester.pumpAndSettle();
+      expect(find.byType(VirtualCameraScreen), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tapNav(tester, 'Map');
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await disposeApp(tester);
+    });
+  }
+
 }

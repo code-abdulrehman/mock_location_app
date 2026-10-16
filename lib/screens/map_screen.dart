@@ -1014,28 +1014,37 @@ class _MapScreenState extends State<MapScreen> {
               children: [
                 // Header row (user layout): [current location] [collapse],
                 // always visible and right-aligned.
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    _RoundButton(
-                      icon: Icons.my_location,
-                      tooltip: 'Recenter map',
-                      onTap: _recenter,
+                Material(
+                  color: Colors.transparent,
+                  borderRadius: BorderRadius.circular(16),
+                  elevation: 0,
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Row(
+                      children: [
+                        const Expanded(flex: 3, child: _FixPill()),
+                        const SizedBox(width: 8),
+                        _RoundButton(
+                          icon: Icons.my_location,
+                          backgroundColor: const Color(0xE62196F3),
+                          tooltip: 'Recenter map',
+                          onTap: _recenter,
+                        ),
+                        const SizedBox(width: 8),
+                        _RoundButton(
+                          icon: _topControlsVisible
+                              ? Icons.keyboard_arrow_up
+                              : Icons.keyboard_arrow_down,
+                          tooltip: _topControlsVisible
+                              ? 'Hide map controls'
+                              : 'Show map controls',
+                          onTap: () => setState(
+                            () => _topControlsVisible = !_topControlsVisible,
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 8),
-                    _RoundButton(
-                      icon: _topControlsVisible
-                          ? Icons.keyboard_arrow_up
-                          : Icons.keyboard_arrow_down,
-                      tooltip: _topControlsVisible
-                          ? 'Hide map controls'
-                          : 'Show map controls',
-                      onTap: () => setState(
-                        () => _topControlsVisible = !_topControlsVisible,
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
                 AnimatedSize(
                   duration: const Duration(milliseconds: 180),
@@ -1056,10 +1065,6 @@ class _MapScreenState extends State<MapScreen> {
                                   Expanded(child: _buildSearchBar()),
                                 ],
                               ),
-                              const SizedBox(height: 8),
-                              // Full-width location read-out (lat, long +
-                              // speed) — content unchanged, just stretched.
-                              const _FixPill(),
                             ],
                           ),
                         )
@@ -1409,8 +1414,10 @@ class _RoundButton extends StatelessWidget {
     required this.icon,
     required this.onTap,
     this.tooltip,
+    this.backgroundColor,
   });
 
+  final Color? backgroundColor;
   final IconData icon;
   final VoidCallback onTap;
   final String? tooltip;
@@ -1418,7 +1425,7 @@ class _RoundButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: Colors.black54,
+      color: backgroundColor ?? const Color(0xE6673AB7),
       shape: const CircleBorder(),
       child: InkWell(
         customBorder: const CircleBorder(),
@@ -1450,13 +1457,12 @@ class _FixPill extends StatelessWidget {
         // 4 decimals (~11 m) keeps the pill narrow enough for small screens.
         final latLngText = hasFix
             ? '${fix.latitude.toStringAsFixed(4)}, '
-                '${fix.longitude.toStringAsFixed(4)}'
+                  '${fix.longitude.toStringAsFixed(4)}'
             : 'No fix yet';
-        final kmh = (fix.speedMps * 3.6).round();
         return Tooltip(
           message: 'Copy coordinates',
           child: Material(
-            color: Colors.black54,
+            color: const Color(0xCC1565C0),
             borderRadius: BorderRadius.circular(14),
             child: InkWell(
               borderRadius: BorderRadius.circular(14),
@@ -1467,32 +1473,26 @@ class _FixPill extends StatelessWidget {
                 }
               },
               child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 7,
+                ),
                 // Stretches to the full row width (user layout); content
                 // stays centered so it reads as one wide status strip.
                 child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisAlignment: MainAxisAlignment.start,
                   children: [
-                    Text(
-                      latLngText,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                        fontFeatures: [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(width: 1, height: 12, color: Colors.white24),
-                    const SizedBox(width: 8),
-                    Text(
-                      '$kmh km/h',
-                      style: TextStyle(
-                        color: kmh > 0 ? Colors.greenAccent : Colors.white54,
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+                    Flexible(
+                      child: Text(
+                        latLngText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
                       ),
                     ),
                   ],

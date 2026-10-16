@@ -56,6 +56,8 @@ class MainActivity : FlutterActivity() {
         val accuracyMeters: Float
     )
 
+    private lateinit var virtualCamera: com.relocation.app.virtualcamera.VirtualCameraBridge
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val backgroundExecutor = Executors.newSingleThreadExecutor()
     private val locationRequestInFlight = AtomicBoolean(false)
@@ -66,6 +68,9 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        virtualCamera = com.relocation.app.virtualcamera.VirtualCameraBridge(this)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.relocation.app/virtual_camera")
+            .setMethodCallHandler(virtualCamera::handle)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_NAME)
             .setMethodCallHandler { call, result ->
@@ -101,7 +106,13 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (::virtualCamera.isInitialized && virtualCamera.onActivityResult(requestCode, resultCode, data)) return
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onDestroy() {
+        if (::virtualCamera.isInitialized) virtualCamera.close()
         cancelPendingLocationRequest()
         backgroundExecutor.shutdown()
         super.onDestroy()

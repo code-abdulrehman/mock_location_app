@@ -8,13 +8,13 @@ import '../models/app_toast.dart';
 import '../models/simulated_location.dart';
 import '../widgets/simulation_status.dart';
 import 'camera_screen.dart';
-import 'location_screen.dart';
+import '../feature/virtualcamera/virtual_camera_screen.dart';
 import 'map_screen.dart';
 import 'settings_screen.dart';
 
-/// Four-tab shell: [Location Override | Map | Cam | Settings].
+/// Existing map and stamp camera, plus isolated virtual simulation.
 ///
-/// - The Map tab opens first (default index 1).
+/// - The Map tab opens first (default index 0).
 /// - IndexedStack keeps every tab's state alive while switching (spec §8).
 /// - The status strip above the NavigationBar renders the SAME status/action
 ///   UI on all tabs, so Start/Pause/Stop and the RUNNING state are
@@ -28,7 +28,7 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   /// Map is the default tab.
-  static const int _mapTab = 1;
+  static const int _mapTab = 0;
   static const int _cameraTab = 2;
   static const int _settingsTab = 3;
 
@@ -50,14 +50,14 @@ class _HomeShellState extends State<HomeShell> {
       onDestinationSelected: (value) => setState(() => _index = value),
       destinations: const [
         NavigationDestination(
-          icon: Icon(Icons.location_on_outlined),
-          selectedIcon: Icon(Icons.location_on),
-          label: 'Override',
-        ),
-        NavigationDestination(
           icon: Icon(Icons.map_outlined),
           selectedIcon: Icon(Icons.map),
           label: 'Map',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.video_camera_back_outlined),
+          selectedIcon: Icon(Icons.video_camera_back),
+          label: 'Virtual Camera',
         ),
         NavigationDestination(
           icon: Icon(Icons.photo_camera_outlined),
@@ -75,8 +75,8 @@ class _HomeShellState extends State<HomeShell> {
     final stack = IndexedStack(
       index: _index,
       children: [
-        const LocationScreen(),
         const MapScreen(),
+        VirtualCameraScreen(visible: _index == 1),
         CameraScreen(visible: _index == _cameraTab),
         SettingsScreen(visible: _index == _settingsTab),
       ],
@@ -147,9 +147,9 @@ class _HomeShellState extends State<HomeShell> {
   /// Forces the app back to portrait (the tab bar only exists there), then
   /// re-enables all orientations so the user can rotate again later.
   Future<void> _returnToPortrait() async {
-    await SystemChrome.setPreferredOrientations(
-      const [DeviceOrientation.portraitUp],
-    );
+    await SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.portraitUp,
+    ]);
     await Future<void>.delayed(const Duration(milliseconds: 350));
     await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
   }
@@ -173,11 +173,7 @@ class _ToastOverlay extends StatelessWidget {
           if (toasts.isEmpty) return const SizedBox.shrink();
           final chips = [for (final toast in toasts) _ToastChip(toast: toast)];
           if (landscape) {
-            return Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: chips,
-            );
+            return Wrap(spacing: 8, runSpacing: 8, children: chips);
           }
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,

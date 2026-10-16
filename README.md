@@ -212,3 +212,28 @@ adb logcat -s MockLocationManager MockLocationService
 - `ACCESS_MOCK_LOCATION` is declared only so the app appears in the Developer
   Options list; it is never granted automatically.
 - Root, hidden-API and anti-spoofing tricks are intentionally **not** used.
+
+## Virtual Camera and guided setup
+
+The existing app now includes a **Virtual Camera** tab with app-private image/video
+selection, internal preview, persistent controls and simulated JPEG capture/share.
+No root or LSPatch is needed for this internal simulator. **This build does not
+replace the camera feed of other apps on a standard non-rooted phone.** Optional
+external integration requires separate, compatible interception work.
+
+On launch, expand the setup accordion to grant the required permissions, select
+Relocation as the mock-location provider, and disable battery optimization for
+Relocation. Android verifies each step before opening the app. Settings includes
+a reusable setup guide. Original mock-location and GPS-stamp camera features
+remain available. The separate Override navigation item was removed.
+
+Select Image/Video in Virtual Camera, turn on the switch, then press **Capture
+simulated photo**. Generated JPEGs are labeled simulated and record the virtual
+capture event time; source media remains unchanged. The supplied SVG is used in
+app icons, splash, onboarding and Settings, with reusable purple branding assets.
+
+See [implementation and limitations](docs/VIRTUAL_CAMERA.md) and
+[executed verification](docs/VERIFICATION.md) for architecture, reference review,
+metadata behavior, setup details and the compatibility matrix.
+
+Native capability checks and the latest UI fixes are documented in [Native Camera API](docs/NATIVE_CAMERA_API.md). Automatic checks official Android support first and falls back to the internal simulator when camera creation is unavailable.

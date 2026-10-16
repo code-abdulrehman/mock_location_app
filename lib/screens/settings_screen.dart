@@ -3,6 +3,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 
 import '../config/simulation_constants.dart';
+import 'setup_screen.dart';
 import '../controllers/simulation_controller.dart';
 import '../models/simulation_state.dart';
 import '../services/location_service.dart';
@@ -179,8 +180,10 @@ class _SettingsScreenState extends State<SettingsScreen>
     return Scaffold(
       appBar: AppBar(
         title: const Text('Settings'),
-        backgroundColor: Colors.deepPurple,
-        foregroundColor: Colors.white,
+        leading: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Image.asset('assets/branding/relocation.png'),
+        ),
         actions: [
           IconButton(
             tooltip: 'Refresh',
@@ -205,18 +208,13 @@ class _SettingsScreenState extends State<SettingsScreen>
                       style: TextStyle(fontWeight: FontWeight.w600),
                     ),
                     const SizedBox(height: 4),
-                    const Text(
-                      'How often the simulated fix is pushed to the '
-                      'relocation service (default 2500 ms).',
-                      style: TextStyle(fontSize: 12, color: Colors.black54),
-                    ),
-                    const SizedBox(height: 8),
+
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
                       children: [
-                        for (final ms in SimulationConstants
-                            .publishIntervalOptionsMs)
+                        for (final ms
+                            in SimulationConstants.publishIntervalOptionsMs)
                           ChoiceChip(
                             label: Text(_intervalLabel(ms)),
                             selected: sim.publishIntervalMs == ms,
@@ -234,29 +232,33 @@ class _SettingsScreenState extends State<SettingsScreen>
                         const Spacer(),
                         Text(
                           '${sim.speedKmh.toStringAsFixed(0)} km/h',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontWeight: FontWeight.bold,
-                            color: Colors.deepPurple,
+                            color: Theme.of(context).colorScheme.primary,
                           ),
                         ),
                       ],
                     ),
                     Slider(
-                      value: sim.speedKmh.clamp(sim.minSpeedKmh, sim.maxSpeedKmh),
+                      value: sim.speedKmh.clamp(
+                        sim.minSpeedKmh,
+                        sim.maxSpeedKmh,
+                      ),
                       min: sim.minSpeedKmh,
                       max: sim.maxSpeedKmh,
-                      divisions:
-                          ((sim.maxSpeedKmh - sim.minSpeedKmh) * 2).round(),
-                      label:
-                          '${sim.speedKmh.toStringAsFixed(0)} km/h',
+                      divisions: ((sim.maxSpeedKmh - sim.minSpeedKmh) * 2)
+                          .round(),
+                      label: '${sim.speedKmh.toStringAsFixed(0)} km/h',
                       onChanged: sim.setSpeedKmh,
                     ),
                     Text(
                       'Allowed range ${sim.minSpeedKmh.toStringAsFixed(0)}–'
                       '${sim.maxSpeedKmh.toStringAsFixed(0)} km/h for '
                       '${sim.vehicleType.label} (fixed per vehicle).',
-                      style: const TextStyle(
-                          fontSize: 12, color: Colors.black54),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
                     ),
                   ],
                 ),
@@ -278,20 +280,17 @@ class _SettingsScreenState extends State<SettingsScreen>
                         ChoiceChip(
                           label: const Text('3D (buildings)'),
                           selected: sim.mapStyle == MapStyle.threeD,
-                          onSelected: (_) =>
-                              sim.setMapStyle(MapStyle.threeD),
+                          onSelected: (_) => sim.setMapStyle(MapStyle.threeD),
                         ),
                         ChoiceChip(
                           label: const Text('Light'),
                           selected: sim.mapStyle == MapStyle.light,
-                          onSelected: (_) =>
-                              sim.setMapStyle(MapStyle.light),
+                          onSelected: (_) => sim.setMapStyle(MapStyle.light),
                         ),
                         ChoiceChip(
                           label: const Text('Dark'),
                           selected: sim.mapStyle == MapStyle.dark,
-                          onSelected: (_) =>
-                              sim.setMapStyle(MapStyle.dark),
+                          onSelected: (_) => sim.setMapStyle(MapStyle.dark),
                         ),
                       ],
                     ),
@@ -299,8 +298,6 @@ class _SettingsScreenState extends State<SettingsScreen>
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('Camera follow'),
-                      subtitle: const Text(
-                          'Keep the camera centered on the vehicle while it moves'),
                       value: sim.cameraFollow,
                       onChanged: sim.setCameraFollow,
                     ),
@@ -312,13 +309,13 @@ class _SettingsScreenState extends State<SettingsScreen>
                 title: 'Location',
                 child: Builder(
                   builder: (context) {
-                    final hasFix = sim.current.latitude != 0 ||
-                        sim.current.longitude != 0;
+                    final hasFix =
+                        sim.current.latitude != 0 || sim.current.longitude != 0;
                     final source = sim.mockActive
                         ? 'Relocation (active)'
                         : (sim.realDeviceLocation != null
-                            ? 'Real device location'
-                            : 'Default');
+                              ? 'Real device location'
+                              : 'Default');
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -327,17 +324,19 @@ class _SettingsScreenState extends State<SettingsScreen>
                           'Coordinates',
                           hasFix
                               ? '${sim.current.latitude.toStringAsFixed(5)}, '
-                                  '${sim.current.longitude.toStringAsFixed(5)}'
+                                    '${sim.current.longitude.toStringAsFixed(5)}'
                               : 'No fix yet',
                         ),
                         const SizedBox(height: 4),
-                        const Text(
+                        Text(
                           'Reset snaps the simulated position back to your '
                           'real location (a running session is re-synced '
                           'in place).',
                           style: TextStyle(
                             fontSize: 12,
-                            color: Colors.black54,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSurfaceVariant,
                           ),
                         ),
                         const SizedBox(height: 8),
@@ -367,13 +366,13 @@ class _SettingsScreenState extends State<SettingsScreen>
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('Arrival notifications'),
-                      subtitle: const Text(
-                          'Native notification when autopilot reaches the destination'),
                       value: sim.notificationsEnabled,
                       onChanged: sim.setNotificationsEnabled,
                     ),
                     _infoRow(
-                        'Notification permission', _notificationPermission),
+                      'Notification permission',
+                      _notificationPermission,
+                    ),
                     Row(
                       children: [
                         Expanded(
@@ -390,8 +389,10 @@ class _SettingsScreenState extends State<SettingsScreen>
                               backgroundColor: Colors.deepPurple,
                               foregroundColor: Colors.white,
                             ),
-                            icon: const Icon(Icons.notifications_active,
-                                size: 16),
+                            icon: const Icon(
+                              Icons.notifications_active,
+                              size: 16,
+                            ),
                             label: const Text('Test'),
                           ),
                         ),
@@ -409,8 +410,6 @@ class _SettingsScreenState extends State<SettingsScreen>
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('Toast messages'),
-                      subtitle: const Text(
-                          'Show snackbar feedback (arrival, actions, status)'),
                       value: sim.showToasts,
                       onChanged: sim.setShowToasts,
                     ),
@@ -418,8 +417,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                       width: double.infinity,
                       child: OutlinedButton.icon(
                         onPressed: () => _testToast(sim),
-                        icon: const Icon(Icons.chat_bubble_outline,
-                            size: 16),
+                        icon: const Icon(Icons.chat_bubble_outline, size: 16),
                         label: const Text('Show test toast'),
                       ),
                     ),
@@ -427,6 +425,13 @@ class _SettingsScreenState extends State<SettingsScreen>
                 ),
               ),
               const SizedBox(height: 16),
+              ListTile(
+                leading: const Icon(Icons.checklist),
+                title: const Text('Device setup guide'),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const SetupGate(guideOnly: true)),
+                ),
+              ),
               _card(
                 title: 'Permissions & device',
                 child: Column(
@@ -434,10 +439,11 @@ class _SettingsScreenState extends State<SettingsScreen>
                   children: [
                     _infoRow('Location permission', _locationPermission),
                     _infoRow('Camera permission', _cameraPermission),
-                    _infoRow('Selected app',
-                        _mockAppSelected ? 'SELECTED' : 'NOT SELECTED'),
                     _infoRow(
-                        'Relocation service', _mockActive ? 'ON' : 'OFF'),
+                      'Selected app',
+                      _mockAppSelected ? 'SELECTED' : 'NOT SELECTED',
+                    ),
+                    _infoRow('Relocation service', _mockActive ? 'ON' : 'OFF'),
                     const SizedBox(height: 12),
                     Row(
                       children: [
@@ -474,17 +480,16 @@ class _SettingsScreenState extends State<SettingsScreen>
                           foregroundColor: Colors.white,
                         ),
                         icon: const Icon(Icons.settings, size: 16),
-                        label:
-                            const Text('Open Developer Options'),
+                        label: Text('Open Developer Options'),
                       ),
                     ),
                     if (sim.state != SimulationState.idle) ...[
                       const SizedBox(height: 8),
                       Text(
                         'Simulation: ${sim.state.label}',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 12,
-                          color: Colors.black54,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
                           fontStyle: FontStyle.italic,
                         ),
                       ),
@@ -493,11 +498,14 @@ class _SettingsScreenState extends State<SettingsScreen>
                 ),
               ),
               const SizedBox(height: 8),
-              const Text(
+              Text(
                 'Map data © OpenStreetMap contributors · '
                 'Tiles © OpenFreeMap',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 11, color: Colors.black45),
+                style: TextStyle(
+                  fontSize: 11,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
             ],
           ),
@@ -516,10 +524,10 @@ class _SettingsScreenState extends State<SettingsScreen>
           children: [
             Text(
               title,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.bold,
-                color: Colors.deepPurple,
+                color: Theme.of(context).colorScheme.primary,
               ),
             ),
             const SizedBox(height: 12),
@@ -537,13 +545,9 @@ class _SettingsScreenState extends State<SettingsScreen>
         children: [
           Expanded(
             flex: 2,
-            child: Text(label,
-                style: const TextStyle(fontWeight: FontWeight.w600)),
+            child: Text(label, style: TextStyle(fontWeight: FontWeight.w600)),
           ),
-          Expanded(
-            flex: 3,
-            child: Text(value, textAlign: TextAlign.end),
-          ),
+          Expanded(flex: 3, child: Text(value, textAlign: TextAlign.end)),
         ],
       ),
     );

@@ -46,12 +46,12 @@ class GpsStampOverlay extends StatelessWidget {
             rect: layout.cardRect,
             child: DecoratedBox(
               decoration: BoxDecoration(
-                color: const Color(0xE6000000),
+                color: StampStyle.background,
                 borderRadius: BorderRadius.circular(layout.radius),
-                border: Border.all(
-                  color: Colors.white70,
-                  width: layout.border,
-                ),
+                // border: Border.all(
+                //   color: StampStyle.border,
+                //   width: layout.border,
+                // ),
               ),
             ),
           ),
@@ -67,7 +67,7 @@ class GpsStampOverlay extends StatelessWidget {
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     border: Border.all(
-                      color: Colors.white70,
+                      color: StampStyle.border,
                       width: layout.border,
                     ),
                   ),
@@ -80,32 +80,38 @@ class GpsStampOverlay extends StatelessWidget {
 
         var row = 0;
         if (options.showAddress) {
-          children.add(theme.line(
-            row,
-            data.address ??
-                (data.gpsValid ? 'Location unavailable' : 'Waiting for GPS…'),
-            bold: true,
-            color: data.address != null ? Colors.white : Colors.white70,
-            fontSize: layout.fontSizeAddress,
-          ));
+          children.add(
+            theme.line(
+              row,
+              data.address ??
+                  (data.gpsValid ? 'Location unavailable' : 'Waiting for GPS…'),
+              bold: true,
+              color: data.address != null ? Colors.white : Colors.white70,
+              fontSize: layout.fontSizeAddress,
+            ),
+          );
           row++;
         }
         if (options.showCoordinates) {
-          children.add(theme.line(
-            row,
-            '${data.latitude}, ${data.longitude}',
-            color: data.gpsValid ? Colors.white : Colors.white70,
-            fontSize: layout.fontSizeCoord,
-          ));
+          children.add(
+            theme.line(
+              row,
+              '${data.latitude}, ${data.longitude}',
+              color: data.gpsValid ? Colors.white : Colors.white70,
+              fontSize: layout.fontSizeCoord,
+            ),
+          );
           row++;
         }
         if (options.showDateTime) {
-          children.add(theme.line(
-            row,
-            '${data.date}  ${data.time}',
-            color: Colors.white,
-            fontSize: layout.fontSizeMeta,
-          ));
+          children.add(
+            theme.line(
+              row,
+              '${data.date}  ${data.time}',
+              color: Colors.white,
+              fontSize: layout.fontSizeMeta,
+            ),
+          );
           row++;
         }
 
@@ -135,11 +141,9 @@ class GpsStampOverlay extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: data.gpsValid
-                          ? Colors.greenAccent
-                          : Colors.amber,
+                      color: data.gpsValid ? Colors.greenAccent : Colors.amber,
                       fontSize: layout.fontSizeGps,
-                      height: 1.30,
+                      height: 1.0,
                       fontWeight: FontWeight.bold,
                     ),
                   ),

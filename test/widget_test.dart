@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:relocation/main.dart';
+import 'package:provider/provider.dart';
+import 'package:relocation/controllers/simulation_controller.dart';
+import 'package:relocation/screens/location_screen.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -61,8 +63,7 @@ void main() {
               return 1; // granted
             case 'requestPermissions':
               final arguments =
-                  (call.arguments as List<dynamic>? ?? <dynamic>[])
-                      .cast<int>();
+                  (call.arguments as List<dynamic>? ?? <dynamic>[]).cast<int>();
               return <int, int>{
                 for (final int permission in arguments) permission: 1,
               };
@@ -91,7 +92,12 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    await tester.pumpWidget(const MyApp());
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => SimulationController()..loadSettings(),
+        child: const MaterialApp(home: LocationScreen()),
+      ),
+    );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
   }
@@ -99,7 +105,6 @@ void main() {
   /// The Map tab is the default; the Phase 1 assertions live on Override.
   Future<void> pumpOverrideTab(WidgetTester tester) async {
     await pumpApp(tester);
-    await tester.tap(find.text('Override'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
   }
@@ -133,7 +138,10 @@ void main() {
       find.widgetWithText(TextFormField, '24.8607'),
       '120',
     );
-    final primaryButton = find.widgetWithText(ElevatedButton, 'Change Location');
+    final primaryButton = find.widgetWithText(
+      ElevatedButton,
+      'Change Location',
+    );
     await tester.ensureVisible(primaryButton);
     await tester.pump();
     await tester.tap(primaryButton);
@@ -143,18 +151,24 @@ void main() {
     expect(find.text('Must be between -90 and 90'), findsOneWidget);
     expect(find.textContaining('Fix the highlighted fields'), findsOneWidget);
     expect(
-      locationCalls.any((MethodCall call) => call.method == 'startMockLocation'),
+      locationCalls.any(
+        (MethodCall call) => call.method == 'startMockLocation',
+      ),
       isFalse,
     );
 
     await disposeApp(tester);
   });
 
-  testWidgets('starts the relocation with the entered coordinates',
-      (tester) async {
+  testWidgets('starts the relocation with the entered coordinates', (
+    tester,
+  ) async {
     await pumpOverrideTab(tester);
 
-    final primaryButton = find.widgetWithText(ElevatedButton, 'Change Location');
+    final primaryButton = find.widgetWithText(
+      ElevatedButton,
+      'Change Location',
+    );
     await tester.ensureVisible(primaryButton);
     await tester.pump();
     await tester.tap(primaryButton);
@@ -179,7 +193,10 @@ void main() {
   testWidgets('stops a running relocation', (tester) async {
     await pumpOverrideTab(tester);
 
-    final primaryButton = find.widgetWithText(ElevatedButton, 'Change Location');
+    final primaryButton = find.widgetWithText(
+      ElevatedButton,
+      'Change Location',
+    );
     await tester.ensureVisible(primaryButton);
     await tester.pump();
     await tester.tap(primaryButton);
@@ -205,16 +222,14 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('warns when the app is not the selected override app',
-      (tester) async {
+  testWidgets('warns when the app is not the selected override app', (
+    tester,
+  ) async {
     mockAppSelected = false;
     await pumpOverrideTab(tester);
 
     expect(find.text('NOT SELECTED'), findsOneWidget);
-    expect(
-      find.text('Relocation App Not Selected'),
-      findsOneWidget,
-    );
+    expect(find.text('Relocation App Not Selected'), findsOneWidget);
     expect(
       find.widgetWithText(ElevatedButton, 'Open Developer Settings'),
       findsOneWidget,

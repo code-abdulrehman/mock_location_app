@@ -1,0 +1,92 @@
+# Native camera access and fallback
+
+This revision prioritizes checking Android's official native facilities. It does
+not register a virtual camera: camera creation is unavailable to this ordinary
+public-SDK application. The working path on the connected Android 13 phone is
+internal image/video preview and simulated JPEG capture.
+
+## Verified API boundary
+
+The public SDKs were inspected directly with javap:
+
+- Android 36: VirtualDeviceManager exposes virtual-device discovery/listeners;
+  VirtualCameraConfig is absent.
+- Android 37.2: VirtualDeviceManager additionally exposes the public static
+  isVirtualCameraSupported() query; VirtualCameraConfig is still absent, and the
+  manager does not expose createVirtualDevice/createVirtualCamera.
+- AOSP's Android 16 VirtualCameraConfig source is annotated @SystemApi / @hide.
+- AOSP's companion app-streaming guidance restricts the relevant streaming role
+  to eligible preinstalled privileged apps. Installing an ordinary APK or granting
+  camera permission does not grant the role or CREATE_VIRTUAL_DEVICE.
+
+Android 37.2 was installed locally to verify the public API surface. The app's
+compile/target SDK, minimum SDK, package and signing configuration remain intact.
+The new public 37.2 support query uses getMethod only on Android API 37+ so that
+this app can retain its compile SDK; absent methods are handled. It never enables
+reflection access to non-public creation methods or requests hidden-API exemptions.
+
+References:
+
+- [VirtualDeviceManager public API](https://developer.android.com/reference/android/companion/virtual/VirtualDeviceManager)
+- [AOSP companion app streaming and access restrictions](https://source.android.com/docs/core/permissions/app-streaming)
+- [AOSP VirtualCameraConfig source](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/companion/virtual/camera/VirtualCameraConfig.java)
+
+## Implemented behavior
+
+NativeVirtualCameraBackend probes Android version, VirtualDeviceManager service,
+publicly visible virtual devices, CREATE_VIRTUAL_DEVICE permission, the streaming
+role, and the newer public hardware support query where available. Discovery,
+permission or hardware support alone never marks a session active. This build
+correctly reports that camera registration is unavailable.
+
+Automatic checks this native capability before restoring media and rechecks when
+the user enables the feature. When unavailable, it uses Internal Simulation and
+shows the actual fallback reason. Root/LSPosed/LSPatch remain optional capability
+boundaries; they are not prerequisites or the primary selection path.
+
+FrameProcessingService is a local, non-exported bound Android service for
+app-owned capture work. The bridge binds on an explicit capture, processes a
+bounded frame/JPEG off the UI thread, then unbinds. Binding timeout, service loss,
+concurrent captures and activity cleanup are handled. It does not run a recurring
+feed or foreground service when no native camera context is authorized. The
+existing lifecycle-aware image/video preview remains the internal simulator.
+
+Capture snapshots the event clock/playhead, writes simulated-media provenance and
+paired EXIF event date/offset/subseconds, and publishes an app-owned JPEG. The
+original source bytes remain unchanged. The existing video preview loops; a photo
+from video uses the event's playback position. Video recording export is not
+implemented.
+
+## Compatibility scope
+
+Official native virtual cameras, where an authorized owner can create them, are
+scoped to virtual-device contexts. They do not provide a system-wide override of
+the physical camera. Camera2/CameraX/Camera1 compatibility requires testing within
+that actual context. This public-SDK build cannot create such a context/camera,
+so none of those external-consumer paths is marked supported or tested.
+
+WhatsApp, Instagram, OEM cameras and other third-party camera apps on the default
+physical display retain their real camera feed. No signing, app integrity,
+permission or framework bypass is performed.
+
+On the connected Android 13 device, public VirtualDeviceManager discovery is
+itself unavailable (introduced in API 34); fallback is automatic. Native camera
+registration and recording require a separately authorized platform integration
+and hardware/context testing, not another app permission toggle.
+
+## UI changes
+
+- Android 12+ splash uses a separate padded vector so Android's circular mask
+  does not crop the supplied logo. The pre-Android-12 splash retains its full mark.
+- Map actions have no shared background; the coordinate pill is translucent blue
+  and individual action buttons retain their own colors. The second row is kept.
+- The GPS-stamp card has a wider text area, blue-gray surface and softer corners.
+  Preview and saved-photo rendering share layout and style definitions.
+
+## Testing without data clearing
+
+Build the app and instrumentation APK, install both with adb install -r, and invoke
+AndroidJUnitRunner directly with am instrument -w. Do not run pm clear, uninstall,
+factory reset, framework modification or grant privileged permissions. Test
+fixtures use separate test preference names and cache files; test-created gallery
+outputs are removed by the tests. Keep app and test APK signing consistent.

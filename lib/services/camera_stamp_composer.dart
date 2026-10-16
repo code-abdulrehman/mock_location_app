@@ -4,6 +4,12 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+/// Shared presentation for the live card and the exported stamp.
+abstract final class StampStyle {
+  static const background = Color(0xE6152030);
+  static const border = Color(0x66FFFFFF);
+}
+
 /// Everything the GPS stamp shows for one photo. Frozen at the capture
 /// moment so the burned-in text can never drift from what was on screen.
 class StampData {
@@ -62,29 +68,30 @@ class StampLayout {
   }) {
     final m = math.min(size.width, size.height);
     margin = m * 0.03;
-    pad = m * 0.022;
+    pad = m * 0.026;
     gap = m * 0.018;
-    radius = m * 0.024;
+    radius = m * 0.032;
     fontSizeAddress = m * 0.038;
     fontSizeCoord = m * 0.032;
-    fontSizeMeta = m * 0.030;
-    fontSizeGps = m * 0.027;
+    fontSizeMeta = m * 0.028;
+    fontSizeGps = m * 0.022;
     border = math.max(1.0, m * 0.003);
 
     mapW = m * 0.19;
     mapH = mapW * 0.75;
-    textW = m * 0.46;
+    textW = m * 0.62;
 
     // Row heights (line height = font * 1.30).
     final rows = <double>[];
     if (options.showAddress) rows.add(fontSizeAddress * 1.30);
     // Latitude + longitude share ONE line (user request).
     if (options.showCoordinates) rows.add(fontSizeCoord * 1.30);
-    if (options.showDateTime) rows.add(fontSizeMeta * 1.30);
+    if (options.showDateTime) rows.add(fontSizeMeta * 1.0);
     rows.add(fontSizeGps * 1.30); // GPS indicator row (always present)
     rowHeights = rows;
 
-    final contentH = rows.fold<double>(0, (sum, h) => sum + h) +
+    final contentH =
+        rows.fold<double>(0, (sum, h) => sum + h) +
         gap * math.max(rows.length - 1, 0);
     final textBlockH = contentH;
     final minCardH = hasMap ? mapH + 2 * pad : 0.0;
@@ -161,7 +168,7 @@ void paintGpsStamp(
   // Semi-transparent card: readable over bright and dark frames alike.
   canvas.drawRRect(
     RRect.fromRectAndRadius(layout.cardRect, Radius.circular(layout.radius)),
-    Paint()..color = const Color(0xE6000000),
+    Paint()..color = StampStyle.background,
   );
 
   // Map thumbnail (cover-fit, rounded clip, white border).
@@ -186,11 +193,7 @@ void paintGpsStamp(
     canvas.drawImageRect(
       mapImage,
       src,
-      Rect.fromCenter(
-        center: mapRect.center,
-        width: w,
-        height: h,
-      ),
+      Rect.fromCenter(center: mapRect.center, width: w, height: h),
       Paint()..filterQuality = FilterQuality.medium,
     );
     canvas.restore();
@@ -199,7 +202,7 @@ void paintGpsStamp(
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = layout.border
-        ..color = Colors.white70,
+        ..color = StampStyle.border,
     );
   }
 
