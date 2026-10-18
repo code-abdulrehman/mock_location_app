@@ -136,7 +136,7 @@ class MediaSelectionTest {
     @Test fun rootHintsNeverClaimExternalBackendActivation() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val detected = CameraCapabilityDetector(context).detect()
-        assertEquals(false, detected["externalAvailable"])
+        assertEquals(detected["hookFrameworkActive"] == true, detected["externalAvailable"])
         assertEquals("Not requested / not verified", detected["Root access"])
     }
 }
@@ -251,5 +251,60 @@ class TargetAppCatalogTest {
         assertFalse(packages.contains(context.packageName))
         assertTrue(entries.all { !it["label"].isNullOrBlank() && it["package"]!!.contains(".") })
         // Do not require social apps to be installed and do not launch targets.
+    }
+}
+
+
+@RunWith(AndroidJUnit4::class)
+class CameraRuntimeDiagnosticsTest {
+    @Test fun reportsOnlyCurrentRuntimeWithoutClaimingPreviewOrReplacement() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val info = CameraRuntimeDiagnostics(context).inspect()
+        assertEquals(android.os.Build.VERSION.SDK_INT, info["Runtime API"])
+        assertTrue((info["External replacement"] as String).contains("Camera1"))
+        assertTrue((info["Runtime scope"] as String).contains("does not prove"))
+        if (info["runtimeCameraChecked"] == true) {
+            assertTrue((info["runtimeCameraCount"] as Int) >= 0)
+        } else {
+            assertFalse(info.containsKey("runtimeCameraCount"))
+        }
+        assertFalse(info.containsKey("nativeSessionActive"))
+    }
+}
+
+
+@RunWith(AndroidJUnit4::class)
+class EmbeddedHookSecurityTest {
+    @Test fun providerRequiresRealUidOwnershipAndExplicitTargetSelection() {
+        val owner = "com.relocation.app"
+        val target = "com.example.camera"
+        val selected = setOf(target)
+        val access = com.relocation.app.virtualcamera.hook.HookConfigProvider.Companion
+        assertTrue(access.authorized(setOf(target), target, selected, owner))
+        assertFalse(access.authorized(setOf("com.other.app"), target, selected, owner))
+        assertFalse(access.authorized(setOf(target), target, emptySet(), owner))
+        assertFalse(access.authorized(setOf(target), null, selected, owner))
+        assertTrue(access.authorized(setOf(owner), owner, emptySet(), owner))
+    }
+    @Test fun previewConversionHasNv21ChromaAndRotationDimensions() {
+        val source = Bitmap.createBitmap(4, 2, Bitmap.Config.ARGB_8888)
+        source.eraseColor(android.graphics.Color.RED)
+        val rotated = com.relocation.app.virtualcamera.hook.HookMedia.fitted(source, 2, 4, 90, true)
+        try {
+            assertEquals(2, rotated.width); assertEquals(4, rotated.height)
+            val nv21 = com.relocation.app.virtualcamera.hook.HookMedia.nv21(rotated)
+            assertEquals(12, nv21.size)
+            assertEquals(82, nv21[0].toInt() and 255)
+            assertEquals(240, nv21[8].toInt() and 255)
+            assertEquals(90, nv21[9].toInt() and 255)
+        } finally { rotated.recycle(); source.recycle() }
+    }
+    @Test fun developerResetRequiresConsentAndAnOnToOffTransition() {
+        val policy = com.relocation.app.DeveloperModeResetPolicy.Companion
+        assertTrue(policy.shouldReset(true, false, true))
+        assertFalse(policy.shouldReset(true, false, false))
+        assertFalse(policy.shouldReset(false, false, true))
+        assertFalse(policy.shouldReset(false, true, true))
+        assertFalse(policy.shouldReset(true, true, true))
     }
 }

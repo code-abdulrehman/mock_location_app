@@ -1,5 +1,11 @@
 # Native camera access and fallback
 
+Current update: the same APK now bundles an optional **Relocation Camera1 module**
+and an opt-in Developer Options reset policy. See [embedded module and setup](RELOCATION_CAMERA_MODULE.md).
+Older “no external module” observations below describe the preceding build; native
+VirtualDeviceManager restrictions remain unchanged. Current Camera2/CameraX
+replacement is unsupported; guest/framework behavior still needs verification.
+
 This revision prioritizes checking Android's official native facilities. It does
 not register a virtual camera: camera creation is unavailable to this ordinary
 public-SDK application. The working path on the connected Android 13 phone is
@@ -117,3 +123,43 @@ remains the primary color in light/dark themes, alongside existing map/status
 accents. Host regression tests cover camera lifetime races, error/retry, target
 selection/search/catalog failure, a midway drawer animation frame, and retained
 map state. Real-device first-open behavior still needs confirmation over working ADB.
+
+
+## Android 9 guest / Virtual Master diagnosis (2026-10-17)
+
+Read-only ADB inspection reached Z2350 Android API 33 and found Virtual Master
+package `com.clone.android.dual.space` version 3.2.85 on the host. No separate guest
+ADB transport was listed. This does not inspect or establish the guest's root,
+framework activation, installed apps or camera forwarding. The owner reports an
+Android 9 guest; its API/preview has not been verified through guest access.
+
+This build has no external interception module in either host or guest. Moving it
+into a VM does not activate one. Android 9 also lacks the public
+VirtualDeviceManager discovery API (introduced in API 34). Native virtual-device
+registration and a third-party Android VM are separate mechanisms.
+
+New runtime diagnostics report the Android instance's API/model, camera permission,
+and enumerated front/rear/external lenses. Enumeration does not establish preview
+or frame replacement. No camera is opened, no root is requested, and no VM data or
+settings are changed. The VM setup panel can refresh these checks without losing
+media selection or enable settings.
+
+To distinguish guest forwarding failures from absent replacement support:
+
+1. Run Relocation and an authorized camera test app in the same guest. Select
+   image/video again inside that guest: importing an APK does not establish access
+   to the host app's private media selection or its gallery permissions.
+2. Permit the VM to access the host camera and the test app to access the guest
+   camera. Verify an ordinary guest-camera preview first.
+3. Inspect Relocation's runtime API: Android 9 should report API 28, while the
+   physical phone observed here reports API 33.
+4. A guest-compatible replacement backend and verified target-process integration
+   would still need to be implemented/tested. No such backend is bundled here.
+
+The physical phone's ADB activation does not by itself expose a guest shell or
+install a camera backend. Guest-specific connection/setup instructions depend on
+the VM product, guest ROM and its documented access mechanisms. Do not reset,
+repair, recreate or uninstall the VM to investigate this issue.
+
+Sources: [Virtual Master developer listing](https://play.google.com/store/apps/details?id=com.clone.android.dual.space),
+[VirtualDeviceManager API](https://developer.android.com/reference/android/companion/virtual/VirtualDeviceManager).

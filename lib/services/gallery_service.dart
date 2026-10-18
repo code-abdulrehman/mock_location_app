@@ -12,8 +12,9 @@ import 'package:permission_handler/permission_handler.dart';
 /// (IS_PENDING on API 29+), so no corrupt or duplicate entries appear. The
 /// returned path/URI exists only after the bytes are on disk.
 class GalleryService {
-  static const MethodChannel _channel =
-      MethodChannel('com.relocation.app/gallery');
+  static const MethodChannel _channel = MethodChannel(
+    'com.relocation.app/gallery',
+  );
 
   /// Saves [png] as `fileName` and returns the saved path/URI.
   /// Throws [PlatformException] when the save fails (including
@@ -21,23 +22,32 @@ class GalleryService {
   static Future<String> savePhoto(
     Uint8List png, {
     required String fileName,
+    Map<String, Object?>? simulated,
   }) async {
     try {
-      return await _invoke(png, fileName);
+      return await _invoke(png, fileName, simulated);
     } on PlatformException catch (e) {
       if (e.code == 'STORAGE_PERMISSION' && Platform.isAndroid) {
         final status = await Permission.storage.request();
-        if (status.isGranted) return await _invoke(png, fileName);
+        if (status.isGranted) return await _invoke(png, fileName, simulated);
       }
       rethrow;
     }
   }
 
-  static Future<String> _invoke(Uint8List png, String fileName) async {
-    final path = await _channel.invokeMethod<String>('saveJpeg', <String, Object>{
-      'png': png,
-      'fileName': fileName,
-    });
+  static Future<String> _invoke(
+    Uint8List png,
+    String fileName,
+    Map<String, Object?>? simulated,
+  ) async {
+    final path = await _channel.invokeMethod<String>(
+      'saveJpeg',
+      <String, Object>{
+        'png': png,
+        'fileName': fileName,
+        'simulated': ?simulated,
+      },
+    );
     if (path == null || path.isEmpty) {
       throw PlatformException(code: 'SAVE_FAILED', message: 'No path returned');
     }

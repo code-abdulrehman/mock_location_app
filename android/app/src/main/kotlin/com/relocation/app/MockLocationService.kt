@@ -51,11 +51,16 @@ class MockLocationService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        DeveloperModeResetPolicy.get(this)
         mockLocationManager = MockLocationManager.getInstance(this)
         createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (DeveloperModeResetPolicy.get(this).pending()) {
+            shutdown()
+            return START_NOT_STICKY
+        }
         val latitude = intent?.getDoubleExtra(EXTRA_LATITUDE, mockLocationManager.latitude)
             ?: mockLocationManager.latitude
         val longitude = intent?.getDoubleExtra(EXTRA_LONGITUDE, mockLocationManager.longitude)

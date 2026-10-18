@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -9,6 +11,7 @@ import 'package:relocation/main.dart';
 import 'package:relocation/feature/virtualcamera/virtual_camera_controller.dart';
 import 'package:relocation/feature/virtualcamera/virtual_camera_screen.dart';
 import 'package:relocation/screens/camera_screen.dart';
+import 'package:relocation/feature/virtualcamera/camera_virtual_preview.dart';
 import 'package:relocation/screens/home_shell.dart';
 import 'package:relocation/screens/map_screen.dart';
 import 'package:relocation/screens/settings_screen.dart';
@@ -655,6 +658,115 @@ void main() {
     await disposeApp(tester);
   });
 
+  testWidgets(
+    'Cam shares virtual source, fails closed without media, and returns to real camera on OFF',
+    (tester) async {
+      await pumpApp(tester);
+      final cam = tester.widget<CameraScreen>(
+        find.byType(CameraScreen, skipOffstage: false),
+      );
+      final virtual = tester.widget<VirtualCameraScreen>(
+        find.byType(VirtualCameraScreen, skipOffstage: false),
+      );
+      expect(identical(cam.virtualCamera, virtual.controller), isTrue);
+      final source = cam.virtualCamera!;
+      source.media = {'path': '/missing-test-source.jpg', 'video': false};
+      await source.configure(on: true, method: CameraBackend.lsposed);
+      await tapNav(tester, 'Cam');
+      await tester.pumpAndSettle();
+      expect(find.byType(CameraVirtualPreview), findsOneWidget);
+      expect(find.text('SIMULATED · Virtual Camera'), findsNothing);
+      expect(find.byType(GpsStampOverlay), findsOneWidget);
+      expect(find.text('Camera preview (test placeholder)'), findsNothing);
+      source.media = null;
+      source.changed();
+      await tester.pump();
+      expect(find.text('Select media in Virtual Camera'), findsOneWidget);
+      expect(find.text('Camera preview (test placeholder)'), findsNothing);
+      await source.configure(on: false);
+      await tester.pump();
+      expect(find.byType(CameraVirtualPreview), findsNothing);
+      expect(find.text('Camera preview (test placeholder)'), findsOneWidget);
+      await disposeApp(tester);
+    },
+  );
+
+  testWidgets(
+    'Cam captures selected virtual frame with stamps and preserves event metadata on save retry',
+    (tester) async {
+      final png = await tester.runAsync(() async {
+        final recorder = ui.PictureRecorder();
+        ui.Canvas(recorder)
+            .drawColor(const Color(0xFFFF0000), ui.BlendMode.src);
+        final picture = recorder.endRecording();
+        final image = await picture.toImage(64, 48);
+        final bytes = (await image.toByteData(format: ui.ImageByteFormat.png))!
+            .buffer
+            .asUint8List();
+        image.dispose();
+        picture.dispose();
+        return bytes;
+      });
+      Map<dynamic, dynamic>? frameArgs;
+      final saves = <Map<dynamic, dynamic>>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(virtualCameraChannel, (call) async {
+            if (call.method == 'setupStatus') {
+              return {'battery': true, 'developer': true};
+            }
+            if (call.method == 'frame') {
+              frameArgs = call.arguments as Map;
+              return {
+                'bytes': png,
+                'originalDate': '2020:01:02 03:04:05',
+                'video': false,
+              };
+            }
+            return null;
+          });
+      const gallery = MethodChannel('com.relocation.app/gallery');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(gallery, (call) async {
+            saves.add(Map<dynamic, dynamic>.from(call.arguments as Map));
+            if (saves.length == 1) throw PlatformException(code: 'SAVE_FAILED');
+            return 'content://media/test/simulated';
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(gallery, null),
+      );
+      SharedPreferences.setMockInitialValues({'showToasts': false});
+      await pumpApp(tester);
+      final source = tester
+          .widget<CameraScreen>(find.byType(CameraScreen, skipOffstage: false))
+          .virtualCamera!;
+      source.media = {'path': '/missing-test-source.jpg', 'video': false};
+      await source.configure(on: true, mirrored: true, degrees: 90);
+      await tapNav(tester, 'Cam');
+      await tester.pumpAndSettle();
+      final before = DateTime.now().millisecondsSinceEpoch;
+      await tester.runAsync(() async {
+        await tester.tap(find.byTooltip('Capture'));
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      });
+      await tester.pumpAndSettle();
+      expect(frameArgs, {'positionMs': 0, 'rotation': 90, 'mirror': true});
+      expect(saves, hasLength(1));
+      final metadata = saves.first['simulated'] as Map;
+      expect(metadata['captureTimeMs'], greaterThanOrEqualTo(before));
+      expect(metadata['originalDate'], '2020:01:02 03:04:05');
+      expect(metadata['video'], false);
+      expect((saves.first['png'] as Uint8List).isNotEmpty, true);
+      expect(find.text('Retry save'), findsOneWidget);
+      await tester.tap(find.text('Retry save'));
+      await tester.pumpAndSettle();
+      expect(saves, hasLength(2));
+      expect(saves.last['simulated'], metadata);
+      expect(find.text('Retry save'), findsNothing);
+      await disposeApp(tester);
+    },
+  );
+
   testWidgets('tab animation retains map state and stamp drawer slides', (
     tester,
   ) async {
@@ -694,6 +806,31 @@ void main() {
     expect(tester.takeException(), isNull);
     await disposeApp(tester);
   });
+
+  testWidgets(
+    'developer-off reset switch defaults OFF and saves explicit consent',
+    (tester) async {
+      await pumpApp(tester);
+      await tapNav(tester, 'Settings');
+      await tester.pumpAndSettle();
+      final sim = controllerOf(tester, find.byType(SettingsScreen));
+      expect(sim.resetOnDeveloperOff, false);
+      final toggle = find.widgetWithText(
+        SwitchListTile,
+        'Reset when Developer Options turn off',
+      );
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(sim.resetOnDeveloperOff, true);
+      expect(
+        (await SharedPreferences.getInstance()).getBool('resetOnDeveloperOff'),
+        true,
+      );
+      await disposeApp(tester);
+    },
+  );
 
   testWidgets('settings reset location returns to the real fix', (
     tester,

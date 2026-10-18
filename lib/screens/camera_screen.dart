@@ -5,10 +5,13 @@ import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+
 import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:provider/provider.dart';
 
 import '../controllers/simulation_controller.dart';
+import '../feature/virtualcamera/virtual_camera_controller.dart';
+import '../feature/virtualcamera/camera_virtual_preview.dart';
 import '../services/camera_stamp_composer.dart';
 import '../services/camera_session.dart';
 import '../services/gallery_service.dart';
@@ -29,7 +32,8 @@ import '../widgets/gps_stamp_overlay.dart';
 ///   the stamp data at the press moment, composes it in image space and only
 ///   reports success after the gallery write completed (spec §7-§8).
 class CameraScreen extends StatefulWidget {
-  const CameraScreen({super.key, required this.visible});
+  const CameraScreen({super.key, required this.visible, this.virtualCamera});
+  final VirtualCameraController? virtualCamera;
 
   /// Whether this tab is the active one (IndexedStack keeps every tab
   /// alive; the camera must only run while visible).
@@ -66,10 +70,33 @@ class _CameraScreenState extends State<CameraScreen>
   List<CameraDescription> _cameras = const [];
   int _cameraIndex = 0;
   String? _captureError;
+  final _virtualPreview = GlobalKey<CameraVirtualPreviewState>();
+  bool get _virtualOn => widget.virtualCamera?.enabled == true;
+  String? _sourceSignature;
+  Map<String, Object?>? _simulatedCapture;
+
+  void _virtualChanged() {
+    final source = widget.virtualCamera;
+    final signature =
+        '${source?.enabled}:${source?.media?['path']}:${source?.rotation}:${source?.mirror}';
+    if (_sourceSignature != signature) {
+      _sourceSignature = signature;
+      _captured = null;
+      _savedPath = null;
+      _captureError = null;
+      if (_virtualOn) {
+        unawaited(_disposeCamera());
+      } else if (widget.visible && _foreground) {
+        _scheduleCameraStart();
+      }
+    }
+    if (mounted) setState(() {});
+  }
+
   bool _foreground = true;
   String? get _cameraError =>
       _captureError ??
-      (_session.error == null
+      (_virtualOn || _session.error == null
           ? null
           : 'Camera could not start. Tap Retry camera.');
   MapLibreMapController? _miniMap;
@@ -105,6 +132,7 @@ class _CameraScreenState extends State<CameraScreen>
       open: _initializeCamera,
       release: (c) => c.dispose(),
     )..addListener(_cameraChanged);
+    widget.virtualCamera?.addListener(_virtualChanged);
     _sim = context.read<SimulationController>();
     _seedFromCenter();
     _sim.fix.addListener(_onFixChanged);
@@ -126,6 +154,7 @@ class _CameraScreenState extends State<CameraScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
+    if (mounted) setState(() {});
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
       unawaited(_disposeCamera());
@@ -137,6 +166,7 @@ class _CameraScreenState extends State<CameraScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.virtualCamera?.removeListener(_virtualChanged);
     _sim.fix.removeListener(_onFixChanged);
     _session.removeListener(_cameraChanged);
     _session.dispose();
@@ -158,7 +188,13 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   Future<void> _startCamera() async {
-    if (_inFlutterTest || !mounted || !widget.visible || !_foreground) return;
+    if (_inFlutterTest ||
+        !mounted ||
+        !widget.visible ||
+        !_foreground ||
+        _virtualOn) {
+      return;
+    }
     _captureError = null;
     await _session.start();
   }
@@ -166,10 +202,13 @@ class _CameraScreenState extends State<CameraScreen>
   Future<CameraController> _initializeCamera() async {
     final granted = await PermissionService.requestCameraPermission();
     if (!granted) throw StateError('Camera permission denied');
-    if (!mounted || !widget.visible || !_foreground) {
+    if (!mounted || !widget.visible || !_foreground || _virtualOn) {
       throw StateError('Camera session paused');
     }
     _cameras = await availableCameras();
+    if (!mounted || !widget.visible || !_foreground || _virtualOn) {
+      throw StateError('Camera session paused');
+    }
     if (_cameras.isEmpty) throw StateError('No camera available');
     final chosen = _cameras[_cameraIndex % _cameras.length];
     // Some CameraX devices cannot negotiate the maximum stream on first open.
@@ -346,8 +385,20 @@ class _CameraScreenState extends State<CameraScreen>
   Future<void> _capture() async {
     if (_capturing) return;
     final camera = _camera;
-    if (camera == null || !camera.value.isInitialized) {
+    if (!_virtualOn && (camera == null || !camera.value.isInitialized)) {
       _toast('Camera is not ready yet', error: true);
+      return;
+    }
+    final simulated = _virtualOn;
+    final eventTime = DateTime.now().millisecondsSinceEpoch;
+    final position = _virtualPreview.currentState?.positionMs ?? 0;
+    if (simulated &&
+        (widget.virtualCamera?.media == null ||
+            _virtualPreview.currentState?.ready != true)) {
+      _toast(
+        'Virtual source is not ready. Select valid media in Virtual Camera.',
+        error: true,
+      );
       return;
     }
     setState(() {
@@ -359,15 +410,32 @@ class _CameraScreenState extends State<CameraScreen>
       final data = _stampData();
       final options = _stampOptions;
 
-      // 2. The real camera frame (never a screenshot of the UI).
+      // 2. Decode the selected virtual source or take a physical camera frame.
       Uint8List frame;
       try {
-        final shot = await camera.takePicture();
-        frame = await shot.readAsBytes();
-        try {
-          await File(shot.path).delete();
-        } catch (_) {
-          // Temp cleanup is best-effort.
+        if (simulated) {
+          final source = widget.virtualCamera!;
+          final rendered = await virtualCameraChannel
+              .invokeMapMethod<String, dynamic>('frame', {
+                'positionMs': position,
+                'rotation': source.rotation,
+                'mirror': source.mirror,
+              });
+          frame = rendered?['bytes'] as Uint8List? ?? Uint8List(0);
+          _simulatedCapture = {
+            'captureTimeMs': eventTime,
+            'originalDate': rendered?['originalDate'],
+            'video': rendered?['video'] == true,
+          };
+        } else {
+          _simulatedCapture = null;
+          final shot = await camera!.takePicture();
+          frame = await shot.readAsBytes();
+          try {
+            await File(shot.path).delete();
+          } catch (_) {
+            // Temp cleanup is best-effort.
+          }
         }
       } on CameraException catch (e) {
         _toast('Capture failed — ${e.description ?? e.code}', error: true);
@@ -404,13 +472,18 @@ class _CameraScreenState extends State<CameraScreen>
       setState(() {
         _captured = photo.bytes;
         _pendingFileName =
-            'gps_stamp_${DateTime.now().millisecondsSinceEpoch}.jpg';
+            '${simulated ? 'simulated_stamp' : 'gps_stamp'}_$eventTime.jpg';
         _savedPath = null;
         _saveFailed = false;
       });
 
       // 5. Gallery write — success is only reported after the file exists.
       await _saveToGallery();
+    } catch (_) {
+      _toast(
+        'Capture failed. Check the selected source and retry.',
+        error: true,
+      );
     } finally {
       if (mounted) setState(() => _capturing = false);
     }
@@ -421,7 +494,11 @@ class _CameraScreenState extends State<CameraScreen>
     final name = _pendingFileName;
     if (png == null || name == null) return;
     try {
-      final path = await GalleryService.savePhoto(png, fileName: name);
+      final path = await GalleryService.savePhoto(
+        png,
+        fileName: name,
+        simulated: _simulatedCapture,
+      );
       if (!mounted) return;
       setState(() {
         _savedPath = path;
@@ -606,6 +683,13 @@ class _CameraScreenState extends State<CameraScreen>
         ),
       );
     }
+    if (_virtualOn) {
+      return CameraVirtualPreview(
+        key: _virtualPreview,
+        source: widget.virtualCamera!,
+        active: widget.visible && _foreground && !_capturing,
+      );
+    }
     final camera = _camera;
     if (camera != null && camera.value.isInitialized) {
       // CameraPreview wraps itself in an AspectRatio — never distorted.
@@ -712,7 +796,7 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   List<Widget> _leadingControls() => [
-    if (_cameras.length > 1)
+    if (!_virtualOn && _cameras.length > 1)
       _roundButton(
         Icons.cameraswitch,
         'Switch camera',
@@ -727,8 +811,10 @@ class _CameraScreenState extends State<CameraScreen>
 
   Widget _captureControl() {
     if (_captured != null) {
-      return Row(
-        mainAxisSize: MainAxisSize.min,
+      return Wrap(
+        alignment: WrapAlignment.center,
+        spacing: 8,
+        runSpacing: 8,
         children: [
           OutlinedButton(onPressed: _retake, child: const Text('Retake')),
           if (_saveFailed) ...[
@@ -747,7 +833,9 @@ class _CameraScreenState extends State<CameraScreen>
         width: 64,
         height: 64,
         child: FilledButton(
-          onPressed: _capturing || _session.loading || _camera == null
+          onPressed:
+              _capturing ||
+                  (!_virtualOn && (_session.loading || _camera == null))
               ? null
               : _capture,
           style: FilledButton.styleFrom(
@@ -820,17 +908,19 @@ class _CameraScreenState extends State<CameraScreen>
           if (_captureStatus() != null) _captureStatus()!,
           Padding(
             padding: const EdgeInsets.only(top: 4),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: _leadingControls(),
-                ),
-                _captureControl(),
-                _trailingControls(),
-              ],
-            ),
+            child: _captured != null
+                ? Center(child: _captureControl())
+                : Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: _leadingControls(),
+                      ),
+                      _captureControl(),
+                      _trailingControls(),
+                    ],
+                  ),
           ),
         ],
       ),

@@ -49,10 +49,12 @@ void main() {
     'catalog failure keeps manual selection and internal fallback available',
     (tester) async {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(
-            virtualCameraChannel,
-            (call) async => throw PlatformException(code: 'UNAVAILABLE'),
-          );
+          .setMockMethodCallHandler(virtualCameraChannel, (call) async {
+            if (call.method == 'targetApps') {
+              throw PlatformException(code: 'UNAVAILABLE');
+            }
+            return null;
+          });
       await tester.pumpWidget(const MaterialApp(home: TargetAppScreen()));
       await tester.pumpAndSettle();
       expect(find.textContaining('Installed apps unavailable'), findsOneWidget);
@@ -74,6 +76,38 @@ void main() {
       expect(await TargetAppManager().load(), ['com.example.camera']);
     },
   );
+
+  testWidgets('last unsupported result stays visible after target closes', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'vc.targets': ['com.example.camera'],
+    });
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(virtualCameraChannel, (call) async {
+          if (call.method == 'targetApps') return <dynamic>[];
+          if (call.method == 'hookStatus') {
+            return {
+              'hookTargets': {
+                'com.example.camera': {
+                  'recent': false,
+                  'active': false,
+                  'phase': 'unsupported',
+                },
+              },
+            };
+          }
+          return null;
+        });
+    await tester.pumpWidget(const MaterialApp(home: TargetAppScreen()));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Camera2/CameraX or unsupported capture API'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('feed active'), findsNothing);
+    expect(find.textContaining('No recent target handshake'), findsNothing);
+  });
 
   test('target packages validate and persist without enabling hooks', () async {
     SharedPreferences.setMockInitialValues({});

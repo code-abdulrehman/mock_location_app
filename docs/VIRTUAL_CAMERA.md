@@ -1,5 +1,11 @@
 # Virtual Camera implementation
 
+Current update: the same APK now bundles an optional **Relocation Camera1 module**
+and an opt-in Developer Options reset policy. See [embedded module and setup](RELOCATION_CAMERA_MODULE.md).
+Older “no external module” observations below describe the preceding build; native
+VirtualDeviceManager restrictions remain unchanged. Current Camera2/CameraX
+replacement is unsupported; guest/framework behavior still needs verification.
+
 This is an extension of the existing Flutter Android app, not a new application.
 The internal simulator is implemented. See [native API investigation and fallback](NATIVE_CAMERA_API.md) for the newer native-first capability checks and bound capture service. External Camera1/Camera2 interception is
 **not implemented in this build**. LSPosed/LSPatch adapters are availability

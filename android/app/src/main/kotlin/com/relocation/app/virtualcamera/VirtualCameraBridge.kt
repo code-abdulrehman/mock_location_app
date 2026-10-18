@@ -66,6 +66,29 @@ class VirtualCameraBridge(private val activity: Activity) {
                 catch (_: Exception) { pending = null; result.error("PICKER", "Media picker unavailable", null) }
             }
             "restore" -> background(result) { selection.restore() }
+            "frame" -> background(result) {
+                val name = prefs.getString("source", null) ?: error("Select media first")
+                val file = File(directory, name).canonicalFile
+                check(file.parentFile == directory.canonicalFile && file.isFile) { "Selected media missing; select it again" }
+                val video = prefs.getBoolean("video", false)
+                val originalDate = if (video) null else androidx.exifinterface.media.ExifInterface(file)
+                    .getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL)
+                val decoded = VirtualFrameProvider.frame(file, video, call.argument<Number>("positionMs")?.toLong() ?: 0)
+                val matrix = android.graphics.Matrix().apply {
+                    postRotate((call.argument<Number>("rotation")?.toInt() ?: 0).toFloat())
+                    if (call.argument<Boolean>("mirror") == true) postScale(-1f, 1f)
+                }
+                var transformed: android.graphics.Bitmap? = null
+                try {
+                    transformed = android.graphics.Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+                    val bytes = java.io.ByteArrayOutputStream()
+                    check(transformed.compress(android.graphics.Bitmap.CompressFormat.JPEG, 94, bytes))
+                    mapOf("bytes" to bytes.toByteArray(), "originalDate" to originalDate, "video" to video)
+                } finally {
+                    if (transformed !== decoded) transformed?.recycle()
+                    decoded.recycle()
+                }
+            }
             "remove" -> background(result) { selection.remove(); null }
             "capture" -> {
                 // Timestamp belongs to the request, before queuing decoding work.
@@ -83,6 +106,22 @@ class VirtualCameraBridge(private val activity: Activity) {
                         if (!binding) finishCapture(Result.failure(IllegalStateException("Capture service unavailable")))
                     } catch (_: RuntimeException) { finishCapture(Result.failure(IllegalStateException("Capture service unavailable"))) }
                 }
+            }
+            "configureHook" -> {
+                com.relocation.app.virtualcamera.hook.HookConfigProvider.configure(activity,
+                    call.argument<Boolean>("enabled") == true, call.argument<Boolean>("loop") != false,
+                    call.argument<Boolean>("mirror") == true, call.argument<Number>("rotation")?.toInt() ?: 0)
+                result.success(null)
+            }
+            "setHookTargets" -> {
+                com.relocation.app.virtualcamera.hook.HookConfigProvider.targets(activity,
+                    (call.argument<List<String>>("packages") ?: emptyList()).toSet())
+                result.success(null)
+            }
+            "hookStatus" -> result.success(com.relocation.app.virtualcamera.hook.HookConfigProvider.status(activity))
+            "testHook" -> {
+                activity.startActivity(Intent(activity, com.relocation.app.virtualcamera.hook.Camera1TestActivity::class.java))
+                result.success(null)
             }
             "targetApps" -> background(result) { TargetAppCatalog(activity).list() }
             "capabilities" -> background(result) { CameraCapabilityDetector(activity).detect() }

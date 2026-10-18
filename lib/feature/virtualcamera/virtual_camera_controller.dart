@@ -30,11 +30,13 @@ class InternalCameraBackend implements VirtualCameraBackend {
 }
 
 class LsposedCameraBackend implements VirtualCameraBackend {
+  LsposedCameraBackend([this.capabilities = const {}]);
+  final Map<String, dynamic> capabilities;
   @override
-  bool get available => false;
+  bool get available => capabilities['hookFrameworkActive'] == true;
   @override
   String get limitation =>
-      'LSPosed Module Not Active — target-process integration not installed';
+      'Relocation module not active — enable it in the guest framework and scope selected Camera1 targets';
 }
 
 class LspatchCameraBackend implements VirtualCameraBackend {
@@ -52,18 +54,47 @@ class VirtualCameraController extends ChangeNotifier {
   int rotation = 0;
   CameraBackend backend = CameraBackend.automatic;
   String? error, lastCapture, lastTest;
-  bool _closed = false;
+  bool _closed = false, _refreshing = false;
   VirtualCameraBackend get implementation => switch (backend) {
-    CameraBackend.lsposed => LsposedCameraBackend(),
+    CameraBackend.lsposed => LsposedCameraBackend(diagnostics),
     CameraBackend.lspatch => LspatchCameraBackend(),
     CameraBackend.automatic =>
-      nativeBackend.available ? nativeBackend : InternalCameraBackend(),
+      nativeBackend.available
+          ? nativeBackend
+          : (hookBackend.available ? hookBackend : InternalCameraBackend()),
     _ => InternalCameraBackend(),
   };
+  LsposedCameraBackend get hookBackend => LsposedCameraBackend(diagnostics);
+  bool get hookSelected =>
+      backend == CameraBackend.lsposed ||
+      (backend == CameraBackend.automatic &&
+          !nativeBackend.available &&
+          hookBackend.available);
+  bool get hookActive =>
+      ready && hookSelected && diagnostics['hookFeedActive'] == true;
   NativeCameraBackend get nativeBackend => NativeCameraBackend(diagnostics);
   bool get nativeActive =>
-      backend == CameraBackend.automatic && nativeBackend.available;
+      ready && backend == CameraBackend.automatic && nativeBackend.available;
   String get nativeFallbackReason => nativeBackend.limitation;
+  String get methodLabel => switch (backend) {
+    CameraBackend.automatic => 'Automatic detection',
+    CameraBackend.internal => 'Internal simulation',
+    CameraBackend.lsposed => 'Relocation module',
+    CameraBackend.lspatch => 'LSPatch',
+  };
+  String get backendExplanation {
+    if (hookSelected && hookBackend.available) {
+      return 'Detected Relocation Camera1 module. Only scoped Camera1 targets can receive this source. Selecting an app here also requires enabling its scope in LSPosed. Camera2/CameraX are unsupported.';
+    }
+    if (backend == CameraBackend.lsposed) return hookBackend.limitation;
+    if (backend == CameraBackend.automatic) {
+      return nativeBackend.available
+          ? 'Native session is available inside an authorized virtual device. This does not replace cameras in ordinary phone apps.'
+          : '$nativeFallbackReason Other apps keep their real camera. Internal simulation works in Relocation’s Cam tab.';
+    }
+    return 'Internal preview and capture in Relocation’s Cam tab. Other apps keep their real camera.';
+  }
+
   bool get ready =>
       enabled && media != null && implementation.available && error == null;
   String get status {
@@ -71,6 +102,13 @@ class VirtualCameraController extends ChangeNotifier {
     if (!implementation.available) return implementation.limitation;
     if (media == null) return 'Selected Media Invalid';
     if (error != null) return 'Camera Replacement Failed';
+    if (hookSelected && hookBackend.available) {
+      return hookActive
+          ? 'Virtual Camera Active — Relocation Camera1 module'
+          : (diagnostics['hookInternalFeedActive'] == true
+                ? 'Module test active in Relocation — no external feed confirmed'
+                : 'Virtual Camera Ready — waiting for a scoped Camera1 target');
+    }
     return nativeActive
         ? 'Virtual Camera Active — authorized virtual-device context'
         : 'Virtual Camera Ready — internal simulation';
@@ -92,14 +130,50 @@ class VirtualCameraController extends ChangeNotifier {
         (value) => value.name == storedMethod,
         orElse: () => CameraBackend.automatic,
       );
-      if (!implementation.available) {
+      if (backend == CameraBackend.lspatch) {
         backend = CameraBackend.internal;
         await prefs.setString('vc.backend', backend.name);
       }
+      await _syncHook();
       await _refreshCapabilities();
       media = await virtualCameraChannel.invokeMapMethod<String, dynamic>(
         'restore',
       );
+    });
+  }
+
+  Future<void> refreshDiagnostics() async {
+    if (busy || _refreshing) return;
+    _refreshing = true;
+    try {
+      await _refreshCapabilities();
+    } catch (_) {
+      diagnostics = {
+        ...diagnostics,
+        'Runtime check error':
+            'Camera diagnostics unavailable; retry in this Android instance.',
+      };
+    } finally {
+      // A diagnostics check must never clear an existing media/capture failure
+      // or turn a previously invalid source into a ready camera feed.
+      _refreshing = false;
+      changed();
+    }
+  }
+
+  Future<void> _syncHook() async {
+    await virtualCameraChannel.invokeMethod<dynamic>('configureHook', {
+      'enabled':
+          enabled &&
+          backend != CameraBackend.internal &&
+          backend != CameraBackend.lspatch,
+      'loop': loop,
+      'mirror': mirror,
+      'rotation': rotation,
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await virtualCameraChannel.invokeMethod<dynamic>('setHookTargets', {
+      'packages': prefs.getStringList('vc.targets') ?? <String>[],
     });
   }
 
@@ -137,7 +211,10 @@ class VirtualCameraController extends ChangeNotifier {
     changed();
     await run(() async {
       await save();
-      if (enabled && backend == CameraBackend.automatic) {
+      await _syncHook();
+      if (enabled &&
+          (backend == CameraBackend.automatic ||
+              backend == CameraBackend.lsposed)) {
         await _refreshCapabilities();
       }
     });
@@ -159,6 +236,7 @@ class VirtualCameraController extends ChangeNotifier {
     enabled = false;
     lastCapture = null;
     await save();
+    await _syncHook();
   });
   Future<void> capture(int positionMs, {int? captureTimeMs}) {
     final eventTime = captureTimeMs ?? DateTime.now().millisecondsSinceEpoch;

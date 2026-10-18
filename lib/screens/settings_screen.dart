@@ -67,6 +67,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   }
 
   Future<void> _refresh() async {
+    await context.read<SimulationController>().checkDeveloperReset();
     final location = await PermissionService.describeLocationPermission();
     final notification = await PermissionService.hasNotificationPermission();
     bool camera = false;
@@ -319,6 +320,21 @@ class _SettingsScreenState extends State<SettingsScreen>
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text(
+                            'Reset when Developer Options turn off',
+                          ),
+                          subtitle: const Text(
+                            'Stop simulation and reset to a real GPS fix. Only when enabled; default off.',
+                          ),
+                          value: sim.resetOnDeveloperOff,
+                          onChanged: sim.setResetOnDeveloperOff,
+                        ),
+                        if (sim.developerResetPending)
+                          const Text(
+                            'Simulation stopped; waiting for a real GPS fix to finish reset.',
+                          ),
                         _infoRow('Position source', source),
                         _infoRow(
                           'Coordinates',
@@ -429,7 +445,9 @@ class _SettingsScreenState extends State<SettingsScreen>
                 leading: const Icon(Icons.checklist),
                 title: const Text('Device setup guide'),
                 onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const SetupGate(guideOnly: true)),
+                  MaterialPageRoute<void>(
+                    builder: (_) => const SetupGate(guideOnly: true),
+                  ),
                 ),
               ),
               _card(

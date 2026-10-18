@@ -17,7 +17,11 @@ class CameraCapabilityDetector(private val context: Context) {
         val lsposed = installed("org.lsposed.manager")
         val lspatch = installed("org.lsposed.lspatch")
         val suHint = listOf("/system/bin/su", "/system/xbin/su", "/sbin/su").any { File(it).exists() }
-        return NativeVirtualCameraBackend(context).detect().asMap() + mapOf(
+        val frameworkClasses = try {
+            Class.forName("de.robv.android.xposed.XposedBridge", false, context.classLoader); true
+        } catch (_: ClassNotFoundException) { false } catch (_: LinkageError) { false }
+        val hook = com.relocation.app.virtualcamera.hook.HookConfigProvider.status(context)
+        return hook + NativeVirtualCameraBackend(context).detect().asMap() + CameraRuntimeDiagnostics(context).inspect() + mapOf(
             "Android" to "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
             "Root access" to "Not requested / not verified",
             "Root hints" to if (suHint || magisk || kernelSu) "Detected; do not establish root access" else "No visible hints; root may be hidden",
@@ -25,8 +29,9 @@ class CameraCapabilityDetector(private val context: Context) {
             "KernelSU manager" to if (kernelSu) "Visible; access unverified" else "Not visible",
             "LSPosed manager" to if (lsposed) "Visible; module activation unverified" else "Not visible",
             "LSPatch manager" to if (lspatch) "Visible; target injection unverified" else "Not visible",
-            "Framework" to "No verified target-process handshake",
-            "externalAvailable" to false,
+            "Framework class hints" to if (frameworkClasses) "Visible; module activation still requires a handshake" else "Not visible; visibility alone is not an activation test",
+            "Framework" to hook["Relocation module"]!!,
+            "externalAvailable" to (hook["hookFrameworkActive"] == true),
             "Developer Options" to (Settings.Global.getInt(context.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1)
         )
     }

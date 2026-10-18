@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
@@ -7,7 +8,12 @@ import 'virtual_camera_controller.dart';
 import 'target_app_screen.dart';
 
 class VirtualCameraScreen extends StatefulWidget {
-  const VirtualCameraScreen({super.key, required this.visible});
+  const VirtualCameraScreen({
+    super.key,
+    required this.visible,
+    this.controller,
+  });
+  final VirtualCameraController? controller;
   final bool visible;
   @override
   State<VirtualCameraScreen> createState() => _VirtualCameraScreenState();
@@ -15,17 +21,29 @@ class VirtualCameraScreen extends StatefulWidget {
 
 class _VirtualCameraScreenState extends State<VirtualCameraScreen>
     with WidgetsBindingObserver {
-  final controller = VirtualCameraController();
+  late final VirtualCameraController controller;
   VideoPlayerController? _video;
   String? _path;
   bool _foreground = true, _previewReady = false;
   int _generation = 0;
+  Timer? _hookPoll;
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    controller = widget.controller ?? VirtualCameraController();
     controller.addListener(_sync);
     controller.load();
+    _hookPoll = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (mounted &&
+          widget.visible &&
+          _foreground &&
+          controller.enabled &&
+          controller.backend != CameraBackend.internal &&
+          !controller.busy) {
+        controller.refreshDiagnostics();
+      }
+    });
   }
 
   @override
@@ -115,9 +133,10 @@ class _VirtualCameraScreenState extends State<VirtualCameraScreen>
   @override
   void dispose() {
     ++_generation;
+    _hookPoll?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     controller.removeListener(_sync);
-    controller.dispose();
+    if (widget.controller == null) controller.dispose();
     _video?.removeListener(_videoChanged);
     _video?.dispose();
     super.dispose();
@@ -154,13 +173,7 @@ class _VirtualCameraScreenState extends State<VirtualCameraScreen>
           children: [
             Align(
               alignment: Alignment.centerLeft,
-              child: Chip(
-                label: Text(
-                  c.nativeActive
-                      ? 'Native virtual-device context'
-                      : 'Internal simulation · Relocation only',
-                ),
-              ),
+              child: Chip(label: Text(c.methodLabel)),
             ),
             const Text(
               'Select an image or video, turn on the switch, then capture a simulated photo.',
@@ -241,11 +254,6 @@ class _VirtualCameraScreenState extends State<VirtualCameraScreen>
                                   ),
                                 ),
                               ),
-                              const Positioned(
-                                left: 8,
-                                top: 8,
-                                child: Chip(label: Text('SIMULATED')),
-                              ),
                             ],
                           ),
                         ),
@@ -325,7 +333,11 @@ class _VirtualCameraScreenState extends State<VirtualCameraScreen>
                     items: const [
                       DropdownMenuItem(
                         value: CameraBackend.automatic,
-                        child: Text('Automatic · Native first'),
+                        child: Text('Automatic detection'),
+                      ),
+                      DropdownMenuItem(
+                        value: CameraBackend.lsposed,
+                        child: Text('Relocation module · Camera1'),
                       ),
                       DropdownMenuItem(
                         value: CameraBackend.internal,
@@ -336,11 +348,7 @@ class _VirtualCameraScreenState extends State<VirtualCameraScreen>
                         ? null
                         : (value) => c.configure(method: value),
                   ),
-                  Text(
-                    c.backend == CameraBackend.automatic
-                        ? c.nativeFallbackReason
-                        : 'Internal preview and capture inside Relocation. No root required.',
-                  ),
+                  Text(c.backendExplanation),
                   const ExpansionTile(
                     tilePadding: EdgeInsets.zero,
                     title: Text('Use in other camera apps'),
@@ -348,23 +356,37 @@ class _VirtualCameraScreenState extends State<VirtualCameraScreen>
                       Padding(
                         padding: EdgeInsets.only(bottom: 12),
                         child: Text(
-                          'Official native cameras require an authorized virtual-device context and access to camera creation APIs. They do not replace physical cameras system-wide. This public-SDK build falls back to internal simulation when those APIs are unavailable. LSPosed needs a compatible rooted environment. LSPatch injects a module into an authorized APK; it is not a permission you can switch on, and this app does not patch APKs. Neither tool is needed for the internal simulator.',
+                          'Android native cameras require an authorized virtual-device context. Android 9 can instead use the embedded Relocation Camera1 module through an already-installed compatible guest framework. Enable Relocation in that framework, scope only authorized targets, select them here, then reopen the camera. No separate VCAM app is used. Camera2/CameraX and video recording are unsupported by this module. LSPatch injection is not implemented.',
                         ),
                       ),
                     ],
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: c.busy || !c.enabled || c.media == null
+                        ? null
+                        : () => c.run(() async {
+                            await virtualCameraChannel.invokeMethod<void>(
+                              'testHook',
+                            );
+                          }),
+                    icon: const Icon(Icons.camera_outlined),
+                    label: const Text('Test Relocation Camera1 module'),
                   ),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.apps),
                     title: const Text('Target Applications'),
                     subtitle: const Text(
-                      'Internal test supported. External apps unsupported by this build.',
+                      'Select Camera1 targets; framework scope and a recent hook handshake are required.',
                     ),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const TargetAppScreen(),
-                      ),
-                    ),
+                    onTap: () async {
+                      await Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const TargetAppScreen(),
+                        ),
+                      );
+                      if (mounted) await c.refreshDiagnostics();
+                    },
                   ),
                 ],
               ),
@@ -410,6 +432,40 @@ class _VirtualCameraScreenState extends State<VirtualCameraScreen>
                       'JPEG • source aspect ratio • bounded decoding up to 1920 px. No GPS added.',
                     ),
                   ),
+                ],
+              ),
+            ),
+            _card(
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: const Text('Android VM / guest setup'),
+                subtitle: Text(
+                  'Current runtime: API ${c.diagnostics['Runtime API'] ?? c.diagnostics['nativeSdk'] ?? 'unknown'}',
+                ),
+                children: [
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Camera access in this runtime'),
+                    subtitle: Text(
+                      '${c.diagnostics['Camera permission'] ?? 'Not checked'}\n'
+                      '${c.diagnostics['Exposed cameras'] ?? 'Refresh diagnostics to check cameras'}',
+                    ),
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 12),
+                    child: Text(
+                      '1. Open Relocation and the camera test app inside the same VM guest. A physical-phone ADB connection does not automatically connect to that guest.\n\n'
+                      '2. Grant the VM camera access on the host and grant the test app camera access inside the guest. Check a normal camera preview inside the guest first.\n\n'
+                      '3. Android 9 has no official VirtualDeviceManager API. Guest root or a VM connection alone does not replace camera frames.\n\n'
+                      '4. Enable this Relocation APK as a module in the guest framework and scope the selected Camera1 target. The framework must already work in the guest; importing Relocation alone does not install a framework. Run the Camera1 module test before testing other apps.',
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: c.busy ? null : c.refreshDiagnostics,
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Refresh camera diagnostics'),
+                  ),
+                  const SizedBox(height: 8),
                 ],
               ),
             ),

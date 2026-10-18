@@ -9,11 +9,15 @@ class TargetAppManager {
           .hasMatch(value);
   Future<List<String>> load() async =>
       (await SharedPreferences.getInstance()).getStringList('vc.targets') ?? [];
-  Future<void> save(List<String> packages) async =>
-      (await SharedPreferences.getInstance()).setStringList(
-        'vc.targets',
-        packages,
-      );
+  Future<void> save(List<String> packages) async {
+    await virtualCameraChannel.invokeMethod<dynamic>('setHookTargets', {
+      'packages': packages,
+    });
+    await (await SharedPreferences.getInstance()).setStringList(
+      'vc.targets',
+      packages,
+    );
+  }
 
   Future<List<Map<String, String>>> installedApps() async {
     final result = await virtualCameraChannel.invokeListMethod<dynamic>(
@@ -38,6 +42,7 @@ class _TargetAppScreenState extends State<TargetAppScreen> {
   final _input = TextEditingController();
   List<String> _packages = [];
   List<Map<String, String>> _installed = [];
+  Map<String, dynamic> _hookStatus = {};
   String _query = '';
   String? _error, _catalogError;
   bool _busy = true;
@@ -69,8 +74,39 @@ class _TargetAppScreenState extends State<TargetAppScreen> {
         );
       }
     } finally {
+      try {
+        final status = await virtualCameraChannel
+            .invokeMapMethod<String, dynamic>('hookStatus');
+        if (mounted) setState(() => _hookStatus = status ?? {});
+      } catch (_) {}
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  String _targetStatus(String package) {
+    final states = _hookStatus['hookTargets'];
+    final entry = states is Map ? states[package] : null;
+    if (entry is Map) {
+      if (entry['recent'] == true && entry['active'] == true) {
+        return 'Relocation Camera1 feed active; verify preview/capture visually';
+      }
+      if (entry['phase'] == 'unsupported') {
+        return 'Camera2/CameraX or unsupported capture API; replacement unavailable';
+      }
+      if (entry['phase'] == 'error') {
+        return 'Replacement failed; check selected media and reopen camera';
+      }
+      if (entry['phase'] == 'closed') {
+        return 'Camera session closed; no active feed';
+      }
+      if (entry['phase'] == 'loaded') {
+        return 'Relocation hook loaded; no active feed confirmed';
+      }
+      if (entry['phase'] == 'preview' || entry['phase'] == 'capture') {
+        return 'Previous session received virtual frames; no current feed confirmed';
+      }
+    }
+    return 'Camera replacement unavailable · No recent target handshake';
   }
 
   @override
@@ -115,7 +151,16 @@ class _TargetAppScreenState extends State<TargetAppScreen> {
         )
         .toList();
     return Scaffold(
-      appBar: AppBar(title: const Text('Target Applications')),
+      appBar: AppBar(
+        title: const Text('Target Applications'),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh target status',
+            onPressed: _busy ? null : _load,
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -136,7 +181,7 @@ class _TargetAppScreenState extends State<TargetAppScreen> {
           ),
           const SizedBox(height: 12),
           const Text(
-            'Selecting another app saves it for setup. In this build, simulated frames stay inside Relocation. WhatsApp, Snapchat and the phone Camera keep their real camera; internal fallback cannot change another app’s feed.',
+            'Select authorized Camera1 test apps here and also scope them to the Relocation module in the same guest framework. Reopen the target camera after enabling. Camera2/CameraX are unsupported; social/OEM app compatibility is not guaranteed.',
           ),
           const SizedBox(height: 16),
           if (_busy) const LinearProgressIndicator(),
@@ -149,17 +194,36 @@ class _TargetAppScreenState extends State<TargetAppScreen> {
             ),
             for (final package in _packages)
               Card(
-                child: ListTile(
-                  leading: Icon(Icons.info_outline, color: colors.tertiary),
-                  title: Text(_label(package)),
-                  subtitle: Text(
-                    '$package\nCamera replacement unavailable · No successful test',
-                  ),
-                  isThreeLine: true,
-                  trailing: IconButton(
-                    tooltip: 'Remove target',
-                    onPressed: _busy ? null : () => _toggle(package, false),
-                    icon: const Icon(Icons.close),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.info_outline, color: colors.tertiary),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _label(package),
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                            Text(
+                              package,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                            const SizedBox(height: 6),
+                            Text(_targetStatus(package)),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Remove target',
+                        onPressed: _busy ? null : () => _toggle(package, false),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
                   ),
                 ),
               ),

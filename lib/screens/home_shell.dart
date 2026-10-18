@@ -9,6 +9,7 @@ import '../models/simulated_location.dart';
 import '../widgets/simulation_status.dart';
 import 'camera_screen.dart';
 import '../feature/virtualcamera/virtual_camera_screen.dart';
+import '../feature/virtualcamera/virtual_camera_controller.dart';
 import 'map_screen.dart';
 import 'settings_screen.dart';
 
@@ -33,6 +34,7 @@ class _HomeShellState extends State<HomeShell>
   static const int _cameraTab = 2;
   static const int _settingsTab = 3;
 
+  final _virtualCamera = VirtualCameraController();
   int _index = _mapTab;
   late final AnimationController _transition = AnimationController(
     vsync: this,
@@ -61,6 +63,7 @@ class _HomeShellState extends State<HomeShell>
   @override
   void dispose() {
     _transition.dispose();
+    _virtualCamera.dispose();
     super.dispose();
   }
 
@@ -112,8 +115,14 @@ class _HomeShellState extends State<HomeShell>
           index: _index,
           children: [
             const MapScreen(),
-            VirtualCameraScreen(visible: _index == 1),
-            CameraScreen(visible: _index == _cameraTab),
+            VirtualCameraScreen(
+              visible: _index == 1,
+              controller: _virtualCamera,
+            ),
+            CameraScreen(
+              visible: _index == _cameraTab,
+              virtualCamera: _virtualCamera,
+            ),
             SettingsScreen(visible: _index == _settingsTab),
           ],
         ),

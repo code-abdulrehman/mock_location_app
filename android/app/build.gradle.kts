@@ -57,6 +57,7 @@ flutter {
 }
 
 dependencies {
+    compileOnly("de.robv.android.xposed:api:82")
     implementation("androidx.exifinterface:exifinterface:1.4.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

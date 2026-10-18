@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -158,6 +160,134 @@ void main() {
     expect(c.ready, true);
     expect(c.status, contains('internal simulation'));
     expect(c.nativeActive, false);
+    c.dispose();
+  });
+  test('guest diagnostics refresh preserves media and never activates external replacement', () async {
+    source = {'path': '/private/image', 'video': false};
+    final c = VirtualCameraController();
+    await c.load();
+    await c.configure(on: true);
+    final selected = c.media;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          virtualCameraChannel,
+          (call) async => {
+            'Runtime API': 28,
+            'runtimeCameraChecked': true,
+            'runtimeCameraCount': 0,
+            'externalAvailable': false,
+            'nativeSessionActive': false,
+            'nativeFallbackReason': 'Android 9 guest uses internal simulation.',
+          },
+        );
+    await c.refreshDiagnostics();
+    expect(c.diagnostics['Runtime API'], 28);
+    expect(c.diagnostics['runtimeCameraCount'], 0);
+    expect(c.media, same(selected));
+    expect(c.enabled, true);
+    expect(c.ready, true);
+    expect(c.nativeActive, false);
+    expect(c.status, contains('internal simulation'));
+    c.dispose();
+  });
+  test('diagnostics refresh preserves media errors and recovers its own query failures', () async {
+    source = {'path': '/private/image', 'video': false};
+    final c = VirtualCameraController();
+    await c.load();
+    await c.configure(on: true);
+    c.error = 'Video decoding failed';
+    fail = true;
+    await c.refreshDiagnostics();
+    expect(c.busy, false);
+    expect(c.error, 'Video decoding failed');
+    expect(c.ready, false);
+    expect(c.diagnostics['Runtime check error'], isNotNull);
+    fail = false;
+    await c.refreshDiagnostics();
+    expect(c.diagnostics.containsKey('Runtime check error'), false);
+    expect(c.error, 'Video decoding failed');
+    expect(c.ready, false);
+    c.dispose();
+  });
+  test('embedded module needs a framework handshake and recent feed before reporting Active', () async {
+    source = {'path': '/private/image', 'video': false};
+    final c = VirtualCameraController();
+    await c.load();
+    await c.configure(on: true, method: CameraBackend.lsposed);
+    expect(c.ready, false);
+    c.diagnostics = {'hookFrameworkActive': true, 'hookFeedActive': false};
+    expect(c.ready, true);
+    expect(c.hookActive, false);
+    expect(c.status, contains('waiting'));
+    c.diagnostics['hookFeedActive'] = true;
+    expect(c.status, 'Virtual Camera Active — Relocation Camera1 module');
+    await c.configure(on: false);
+    final config = calls.lastWhere((call) => call.method == 'configureHook');
+    expect(config.arguments['enabled'], false);
+    expect(c.status, 'Virtual Camera Disabled');
+    c.dispose();
+  });
+  test('automatic label stays automatic when a module is detected', () async {
+    source = {'path': '/private/image', 'video': false};
+    final c = VirtualCameraController();
+    await c.load();
+    c.enabled = true;
+    c.diagnostics = {'hookFrameworkActive': true, 'hookFeedActive': false};
+    expect(c.methodLabel, 'Automatic detection');
+    expect(c.hookSelected, true);
+    expect(c.status, contains('waiting'));
+    expect(c.backendExplanation, contains('Camera2/CameraX are unsupported'));
+    c.diagnostics['hookInternalFeedActive'] = true;
+    expect(c.status, contains('no external feed confirmed'));
+    expect(c.hookActive, false);
+    c.diagnostics['hookFeedActive'] = true;
+    expect(c.hookActive, true);
+    c.error = 'Selected media failed';
+    expect(c.hookActive, false);
+    c.dispose();
+  });
+
+  test(
+    'native session is never reported active when off, missing or invalid',
+    () {
+      final c = VirtualCameraController();
+      c.diagnostics = {'nativeSessionActive': true};
+      c.media = {'path': '/private/image', 'video': false};
+      expect(c.nativeActive, false);
+      c.enabled = true;
+      expect(c.nativeActive, true);
+      c.error = 'Decode failed';
+      expect(c.nativeActive, false);
+      c.error = null;
+      c.media = null;
+      expect(c.nativeActive, false);
+      expect(c.status, 'Selected Media Invalid');
+      c.dispose();
+    },
+  );
+  test('background diagnostics do not disable media controls or duplicate requests', () async {
+    source = {'path': '/private/image', 'video': false};
+    final c = VirtualCameraController();
+    await c.load();
+    final pending = Completer<Map<String, dynamic>>();
+    var count = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(virtualCameraChannel, (call) async {
+          if (call.method == 'capabilities') {
+            count++;
+            return pending.future;
+          }
+          return null;
+        });
+    final check = c.refreshDiagnostics();
+    await Future<void>.delayed(Duration.zero);
+    expect(c.busy, false);
+    await c.refreshDiagnostics();
+    expect(count, 1);
+    pending.complete({'hookFrameworkActive': true});
+    await check;
+    expect(c.busy, false);
+    expect(c.diagnostics['hookFrameworkActive'], true);
     c.dispose();
   });
 }

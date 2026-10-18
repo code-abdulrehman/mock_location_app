@@ -63,11 +63,13 @@ class MainActivity : FlutterActivity() {
     private val locationRequestInFlight = AtomicBoolean(false)
 
     private var pendingLocationResult: MethodChannel.Result? = null
+    private var pendingLocationRealOnly = false
     private var pendingTimeout: Runnable? = null
     private var pendingSingleUpdateListener: LocationListener? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        DeveloperModeResetPolicy.get(this)
         virtualCamera = com.relocation.app.virtualcamera.VirtualCameraBridge(this)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.relocation.app/virtual_camera")
             .setMethodCallHandler(virtualCamera::handle)
@@ -75,7 +77,21 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_NAME)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "developerResetStatus" -> result.success(mapOf(
+                        "enabled" to DeveloperModeResetPolicy.get(this).enabled(),
+                        "monitorAvailable" to DeveloperModeResetPolicy.get(this).monitorAvailable,
+                        "pending" to DeveloperModeResetPolicy.get(this).pending()))
+                    "setDeveloperReset" -> {
+                        try {
+                            DeveloperModeResetPolicy.get(this).setEnabled(call.argument<Boolean>("enabled") == true)
+                            result.success(null)
+                        } catch (_: RuntimeException) {
+                            result.error("POLICY_UNAVAILABLE", "Cannot monitor Developer Options in this Android instance", null)
+                        }
+                    }
+                    "acknowledgeDeveloperReset" -> { DeveloperModeResetPolicy.get(this).acknowledge(); result.success(null) }
                     "getCurrentLocation" -> getCurrentLocation(result)
+                    "getRealLocation" -> getCurrentLocation(result, realOnly = true)
                     "startMockLocation" -> {
                         val fix = readFix(call.arguments, result) ?: return@setMethodCallHandler
                         startMockLocation(fix, result)
@@ -121,6 +137,10 @@ class MainActivity : FlutterActivity() {
     // ------------------------------------------------------------- mock control
 
     private fun startMockLocation(fix: MockFix, result: MethodChannel.Result) {
+        if (DeveloperModeResetPolicy.get(this).pending()) {
+            result.error("DEVELOPER_RESET_PENDING", "Developer Options turned off; location reset is pending.", null)
+            return
+        }
         if (!hasLocationPermission()) {
             result.error(
                 "PERMISSION_DENIED",
@@ -293,7 +313,7 @@ class MainActivity : FlutterActivity() {
 
     // ------------------------------------------------------------- current fix
 
-    private fun getCurrentLocation(result: MethodChannel.Result) {
+    private fun getCurrentLocation(result: MethodChannel.Result, realOnly: Boolean = false) {
         if (!hasLocationPermission()) {
             result.error(
                 "PERMISSION_DENIED",
@@ -304,7 +324,7 @@ class MainActivity : FlutterActivity() {
         }
 
         val locationManager = getSystemService(LocationManager::class.java)
-        lastKnownLocation(locationManager)?.let {
+        lastKnownLocation(locationManager, realOnly)?.let {
             result.success(locationToMap(it))
             return
         }
@@ -326,6 +346,7 @@ class MainActivity : FlutterActivity() {
 
         locationRequestInFlight.set(true)
         pendingLocationResult = result
+        pendingLocationRealOnly = realOnly
 
         val timeout = Runnable { finishLocationRequest(null) }
         pendingTimeout = timeout
@@ -377,13 +398,16 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun finishLocationRequest(location: Location?) {
+        if (pendingLocationRealOnly && location != null && isMockFix(location)) return
         if (!locationRequestInFlight.compareAndSet(true, false)) return
+        val realOnly = pendingLocationRealOnly
+        pendingLocationRealOnly = false
 
         clearTimeoutAndListener()
         val result = pendingLocationResult ?: return
         pendingLocationResult = null
 
-        val resolved = location ?: lastKnownLocation(getSystemService(LocationManager::class.java))
+        val resolved = location ?: lastKnownLocation(getSystemService(LocationManager::class.java), realOnly)
         if (resolved != null) {
             result.success(locationToMap(resolved))
         } else {
@@ -420,7 +444,10 @@ class MainActivity : FlutterActivity() {
         pendingLocationResult = null
     }
 
-    private fun lastKnownLocation(locationManager: LocationManager): Location? {
+    private fun isMockFix(location: Location): Boolean = if (Build.VERSION.SDK_INT >= 31) location.isMock
+        else { @Suppress("DEPRECATION") location.isFromMockProvider }
+
+    private fun lastKnownLocation(locationManager: LocationManager, realOnly: Boolean = false): Location? {
         var newest: Location? = null
         for (provider in locationManager.allProviders) {
             val candidate = try {
@@ -428,6 +455,10 @@ class MainActivity : FlutterActivity() {
             } catch (e: SecurityException) {
                 null
             } ?: continue
+            if (realOnly) {
+                val age = android.os.SystemClock.elapsedRealtimeNanos() - candidate.elapsedRealtimeNanos
+                if (isMockFix(candidate) || age !in 0..120_000_000_000L) continue
+            }
             if (newest == null || candidate.time > newest.time) {
                 newest = candidate
             }
@@ -489,15 +520,30 @@ class MainActivity : FlutterActivity() {
             try {
                 val bitmap = BitmapFactory.decodeByteArray(png, 0, png.size)
                     ?: throw IllegalStateException("Could not decode the photo")
+                val simulated = call.argument<Map<String, Any?>>("simulated")
+                val eventTime = (simulated?.get("captureTimeMs") as? Number)?.toLong()?.let {
+                    java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault())
+                }
+                val width = bitmap.width
+                val height = bitmap.height
                 val bytes = ByteArrayOutputStream()
                 bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, bytes)
                 bitmap.recycle()
-                val data = bytes.toByteArray()
+                val data = if (simulated != null) {
+                    check(eventTime != null) { "Simulated capture time required" }
+                    val temp = File.createTempFile("simulated-stamp-", ".jpg", cacheDir)
+                    try {
+                        temp.writeBytes(bytes.toByteArray())
+                        com.relocation.app.virtualcamera.CaptureMetadataWriter.write(temp, eventTime,
+                            width, height, simulated["originalDate"] as? String, simulated["video"] == true)
+                        temp.readBytes()
+                    } finally { temp.delete() }
+                } else bytes.toByteArray()
 
                 val savedPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    saveViaMediaStore(data, fileName)
+                    saveViaMediaStore(data, fileName, eventTime?.toInstant()?.toEpochMilli())
                 } else {
-                    saveToPublicPictures(data, fileName)
+                    saveToPublicPictures(data, fileName, eventTime?.toInstant()?.toEpochMilli())
                 }
                 reply = savedPath to null
             } catch (e: SecurityException) {
@@ -519,7 +565,7 @@ class MainActivity : FlutterActivity() {
     }
 
     /** Q+ MediaStore insert with IS_PENDING so only complete files exist. */
-    private fun saveViaMediaStore(data: ByteArray, fileName: String): String {
+    private fun saveViaMediaStore(data: ByteArray, fileName: String, captureTime: Long? = null): String {
         val resolver = contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
@@ -529,6 +575,11 @@ class MainActivity : FlutterActivity() {
                 Environment.DIRECTORY_PICTURES + File.separator + GALLERY_DIR
             )
             put(MediaStore.Images.Media.IS_PENDING, 1)
+            if (captureTime != null) {
+                put(MediaStore.Images.Media.DATE_TAKEN, captureTime)
+                put(MediaStore.Images.Media.DATE_ADDED, captureTime / 1000)
+                put(MediaStore.Images.Media.DATE_MODIFIED, captureTime / 1000)
+            }
         }
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
             ?: throw IllegalStateException("MediaStore refused the insert")
@@ -543,12 +594,13 @@ class MainActivity : FlutterActivity() {
         }
         values.clear()
         values.put(MediaStore.Images.Media.IS_PENDING, 0)
+        if (captureTime != null) values.put(MediaStore.Images.Media.DATE_TAKEN, captureTime)
         resolver.update(uri, values, null, null)
         return uri.toString()
     }
 
     /** Pre-Q: plain file under Pictures/LocationStamp + media scan. */
-    private fun saveToPublicPictures(data: ByteArray, fileName: String): String {
+    private fun saveToPublicPictures(data: ByteArray, fileName: String, captureTime: Long? = null): String {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
             ContextCompat.checkSelfPermission(
                 this, Manifest.permission.WRITE_EXTERNAL_STORAGE
@@ -565,6 +617,7 @@ class MainActivity : FlutterActivity() {
         }
         val file = File(dir, fileName)
         FileOutputStream(file).use { it.write(data) }
+        if (captureTime != null) file.setLastModified(captureTime)
         MediaScannerConnection.scanFile(this, arrayOf(file.absolutePath), arrayOf("image/jpeg"), null)
         return file.absolutePath
     }

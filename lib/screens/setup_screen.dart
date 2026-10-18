@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:provider/provider.dart';
+
+import '../controllers/simulation_controller.dart';
 
 import '../feature/virtualcamera/virtual_camera_controller.dart';
 import '../services/location_service.dart';
@@ -38,6 +41,7 @@ class _SetupGateState extends State<SetupGate> with WidgetsBindingObserver {
 
   Future<void> _refresh() async {
     try {
+      await context.read<SimulationController?>()?.checkDeveloperReset();
       final status =
           await virtualCameraChannel.invokeMapMethod<String, dynamic>(
             'setupStatus',

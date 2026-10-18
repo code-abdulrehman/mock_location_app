@@ -104,6 +104,11 @@ class SimulationController extends ChangeNotifier {
   MapStyle _mapStyle = MapService.defaultStyle;
   bool _mockActive = false;
   bool _settingsLoaded = false;
+  bool _resetOnDeveloperOff = false;
+  bool _checkingDeveloperReset = false;
+  bool _developerResetPending = false;
+  bool get developerResetPending => _developerResetPending;
+  bool get resetOnDeveloperOff => _resetOnDeveloperOff;
 
   // ------------------------------------------------------------------ getters
 
@@ -127,20 +132,16 @@ class SimulationController extends ChangeNotifier {
   SimulationService get publisher => _publish;
 
   /// High-frequency fix stream for the map marker.
-  final ValueNotifier<SimulatedLocation> fix = ValueNotifier(SimulatedLocation(
-    latitude: 0,
-    longitude: 0,
-    speedMps: 0,
-    bearing: 0,
-  ));
+  final ValueNotifier<SimulatedLocation> fix = ValueNotifier(
+    SimulatedLocation(latitude: 0, longitude: 0, speedMps: 0, bearing: 0),
+  );
 
   VehicleConfig get _config => VehicleConfig.of(_vehicleType);
 
   double get minSpeedKmh => _config.minSpeedKmh;
   double get maxSpeedKmh => _config.maxSpeedKmh;
 
-  bool get engineShouldRun =>
-      _state == SimulationState.running && _mockActive;
+  bool get engineShouldRun => _state == SimulationState.running && _mockActive;
 
   // ------------------------------------------------------------- persistence
 
@@ -155,6 +156,7 @@ class SimulationController extends ChangeNotifier {
       if (styleIndex >= 0 && styleIndex < MapStyle.values.length) {
         _mapStyle = MapStyle.values[styleIndex];
       }
+      _resetOnDeveloperOff = prefs.getBool('resetOnDeveloperOff') ?? false;
       _cameraFollow = prefs.getBool('cameraFollow') ?? true;
       _notificationsEnabled = prefs.getBool('notificationsEnabled') ?? true;
       _showToasts = prefs.getBool('showToasts') ?? true;
@@ -191,6 +193,7 @@ class SimulationController extends ChangeNotifier {
     // Default position: the device's real location until a simulation
     // starts (spec §3). Best effort — the default camera is the fallback.
     await fetchRealLocation();
+    await checkDeveloperReset();
   }
 
   Future<void> _saveInt(String key, int value) async {
@@ -275,7 +278,8 @@ class SimulationController extends ChangeNotifier {
         return OperationResult(
           success: false,
           errorCode: 'MOCK_APP_NOT_SELECTED',
-          message: 'This app is not selected as the location override app.\n\n'
+          message:
+              'This app is not selected as the location override app.\n\n'
               'Go to: Developer Options -> pick this app as the '
               'location override app, then press Change Location '
               'again.',
@@ -366,7 +370,8 @@ class SimulationController extends ChangeNotifier {
 
   /// Starts the native session at the current simulated position if it is
   /// not running yet (Tab 2 controls auto-start, spec §11).
-  Future<OperationResult> ensureSession() async {    if (_mockActive && _state == SimulationState.running) {
+  Future<OperationResult> ensureSession() async {
+    if (_mockActive && _state == SimulationState.running) {
       return const OperationResult(success: true);
     }
     if (_state == SimulationState.paused) {
@@ -376,7 +381,8 @@ class SimulationController extends ChangeNotifier {
     var origin = _current;
     if (origin.latitude == 0 && origin.longitude == 0) {
       final device = _realDeviceLocation;
-      origin = device ??
+      origin =
+          device ??
           SimulatedLocation(
             latitude: MapService.defaultTarget.latitude,
             longitude: MapService.defaultTarget.longitude,
@@ -481,9 +487,7 @@ class SimulationController extends ChangeNotifier {
     // Until a mock session runs, the app's default position IS the user's
     // real location (spec: mock fixes only once the session is started,
     // otherwise fall back to the real device fix).
-    if (!_mockActive &&
-        _current.latitude == 0 &&
-        _current.longitude == 0) {
+    if (!_mockActive && _current.latitude == 0 && _current.longitude == 0) {
       _current = _current.copyWith(latitude: latitude, longitude: longitude);
       _emitFix();
       changed = true;
@@ -564,6 +568,76 @@ class SimulationController extends ChangeNotifier {
     );
   }
 
+  Future<void> setResetOnDeveloperOff(bool value) async {
+    try {
+      await LocationService.setDeveloperReset(value);
+      _resetOnDeveloperOff = value;
+      if (!value) _developerResetPending = false;
+      await _saveBool('resetOnDeveloperOff', value);
+      notifyListeners();
+    } catch (_) {
+      showToast(
+        'Could not save Developer Options reset preference',
+        error: true,
+      );
+    }
+  }
+
+  Future<void> checkDeveloperReset() async {
+    if (_checkingDeveloperReset) return;
+    _checkingDeveloperReset = true;
+    try {
+      final status = await LocationService.developerResetStatus();
+      if (status.containsKey('enabled')) {
+        _resetOnDeveloperOff = status['enabled'] == true;
+      }
+      _developerResetPending =
+          _resetOnDeveloperOff && status['pending'] == true;
+      if (!_developerResetPending) return;
+      notifyListeners();
+      final stopped = await stop();
+      if (!stopped.success) return;
+      // Reject cached mock fixes. Never invent a "real" coordinate if GPS is unavailable.
+      final data = await LocationService.getRealLocation();
+      final lat = (data['latitude'] as num?)?.toDouble();
+      final lng = (data['longitude'] as num?)?.toDouble();
+      if (data['isMock'] == true ||
+          lat == null ||
+          lng == null ||
+          !_resetOnDeveloperOff) {
+        return;
+      }
+      final latest = await LocationService.developerResetStatus();
+      if (!_resetOnDeveloperOff ||
+          latest['enabled'] != true ||
+          latest['pending'] != true) {
+        return;
+      }
+      setRealDeviceLocation(lat, lng);
+      _current = _current.copyWith(
+        latitude: lat,
+        longitude: lng,
+        speedMps: 0,
+        bearing: 0,
+        isActive: false,
+      );
+      _emitFix();
+      final prefs = await SharedPreferences.getInstance();
+      if (!await prefs.setDouble('lastLatitude', lat) ||
+          !await prefs.setDouble('lastLongitude', lng)) {
+        return;
+      }
+      _lastPersistedAt = DateTime.now();
+      await LocationService.acknowledgeDeveloperReset();
+      _developerResetPending = false;
+      notifyListeners();
+    } catch (_) {
+      // Native already stopped injection. Keep the pending reset for a later real fix.
+    } finally {
+      _checkingDeveloperReset = false;
+    }
+  }
+
   // ---------------------------------------------------------------- settings
 
   void setPublishInterval(int ms) {
@@ -590,7 +664,8 @@ class SimulationController extends ChangeNotifier {
     notifyListeners();
   }
 
-  double clampSpeed(double kmh) => kmh.clamp(_config.minSpeedKmh, _config.maxSpeedKmh);
+  double clampSpeed(double kmh) =>
+      kmh.clamp(_config.minSpeedKmh, _config.maxSpeedKmh);
 
   void setSpeedKmh(double kmh) {
     final clamped = clampSpeed(kmh);
@@ -672,11 +747,16 @@ class SimulationController extends ChangeNotifier {
   /// Queues a top-of-screen toast (spec §12). The shell renders the queue;
   /// every toast expires on its own after four seconds.
   void showToast(String message, {bool error = false}) {
-    final toast = AppToast(id: _toastSequence++, message: message, error: error);
+    final toast = AppToast(
+      id: _toastSequence++,
+      message: message,
+      error: error,
+    );
     toasts.value = [...toasts.value, toast];
     Timer(const Duration(seconds: 4), () {
-      toasts.value =
-          toasts.value.where((entry) => entry.id != toast.id).toList();
+      toasts.value = toasts.value
+          .where((entry) => entry.id != toast.id)
+          .toList();
     });
   }
 
@@ -699,12 +779,14 @@ class SimulationController extends ChangeNotifier {
         '${destination.latitude.toStringAsFixed(5)}, '
         '${destination.longitude.toStringAsFixed(5)}';
     if (_notificationsEnabled) {
-      unawaited(LocationService.showArrivalNotification(
-        'Destination reached',
-        'The simulated vehicle arrived at '
-        '${destination.latitude.toStringAsFixed(5)}, '
-        '${destination.longitude.toStringAsFixed(5)}',
-      ));
+      unawaited(
+        LocationService.showArrivalNotification(
+          'Destination reached',
+          'The simulated vehicle arrived at '
+              '${destination.latitude.toStringAsFixed(5)}, '
+              '${destination.longitude.toStringAsFixed(5)}',
+        ),
+      );
     }
     notifyListeners();
   }
