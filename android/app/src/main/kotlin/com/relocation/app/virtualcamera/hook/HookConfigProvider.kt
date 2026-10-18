@@ -46,7 +46,23 @@ class HookConfigProvider : ContentProvider() {
                 }
                 // No user media, filesystem paths or arbitrary exception text are accepted.
                 settings.edit().putString("phase.$target", phase)
+                    .putInt("engine.$target", extras?.getInt("engine", 0)?.takeIf { it in 0..4 } ?: 0)
                     .putLong("seen.$target", SystemClock.elapsedRealtime()).apply()
+                Bundle.EMPTY
+            }
+            "captureReport" -> {
+                val stage = extras?.getString("stage") ?: "failed"
+                require(stage in setOf("requested", "ready", "delivered", "failed", "callback_failed", "auxiliary_failed"))
+                val edit = settings.edit().putString("capture.$target", stage)
+                    .putLong("captureSeen.$target", SystemClock.elapsedRealtime())
+                    .putLong("captureWallTime.$target", System.currentTimeMillis())
+                if (stage == "requested") {
+                    val callback = extras?.getString("callbackClass").orEmpty()
+                    require(callback.length <= 240 && callback.matches(Regex("[A-Za-z0-9_.$]+")))
+                    edit.putString("callbackClass.$target", callback)
+                        .putLong("captureCount.$target", settings.getLong("captureCount.$target", 0) + 1)
+                }
+                edit.apply()
                 Bundle.EMPTY
             }
             else -> throw IllegalArgumentException("Unknown operation")
@@ -93,7 +109,13 @@ class HookConfigProvider : ContentProvider() {
                 val age = now - prefs.getLong("seen.$pkg", -100_000)
                 val recent = age in 0..5_000
                 val phase = prefs.getString("phase.$pkg", "never")!!
+                val captureAge = now - prefs.getLong("captureSeen.$pkg", -100_000)
                 mapOf("phase" to phase, "recent" to recent,
+                    "engine" to prefs.getInt("engine.$pkg", 0),
+                    "captureCount" to prefs.getLong("captureCount.$pkg", 0),
+                    "captureWallTime" to prefs.getLong("captureWallTime.$pkg", 0),
+                    "callbackClass" to prefs.getString("callbackClass.$pkg", "unreported").orEmpty(),
+                    "captureStage" to if (captureAge >= 0) prefs.getString("capture.$pkg", "none")!! else "none",
                     "active" to (prefs.getBoolean("enabled", false) && recent && phase in setOf("preview", "capture")))
             }
             val loaded = ModuleProbe.active() || states.values.any { it["recent"] == true }
@@ -101,6 +123,9 @@ class HookConfigProvider : ContentProvider() {
                 "hookFeedActive" to states.any { (pkg, state) -> pkg != context.packageName && state["active"] == true },
                 "hookInternalFeedActive" to (states[context.packageName]?.get("active") == true),
                 "hookTargets" to states,
+                "Camera1 capture diagnostics" to states.entries.joinToString("\n") { (pkg, state) ->
+                    "$pkg: engine=${state["engine"]}; count=${state["captureCount"]}; stage=${state["captureStage"]}; eventMs=${state["captureWallTime"]}; callback=${state["callbackClass"]}"
+                },
                 "Relocation module" to if (loaded) "Loaded; Camera1 preview/JPEG only. Camera2/CameraX unsupported." else "Not active in this process. Enable Relocation in a compatible guest framework and select target scope.")
         }
     }

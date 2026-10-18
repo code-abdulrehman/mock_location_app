@@ -1,5 +1,7 @@
 # Native camera access and fallback
 
+**Current verified status — 2026-10-18:** Guest Camera1 helper preview/JPEG capture succeeded and verified the simulated EXIF marker. Relocation Cam preview/capture also succeeded. External target compatibility is still unverified; Camera2/CameraX replacement is unsupported. Earlier failures below are historical. See [complete installation and troubleshooting guide](SETUP_AND_TROUBLESHOOTING.md) and [verification record](VERIFICATION.md).
+
 Current update: the same APK now bundles an optional **Relocation Camera1 module**
 and an opt-in Developer Options reset policy. See [embedded module and setup](RELOCATION_CAMERA_MODULE.md).
 Older “no external module” observations below describe the preceding build; native

@@ -1,5 +1,16 @@
 # Relocation
 
+Current Android navigation: **Map · Virtual Camera · Cam · Settings**. The older
+phase descriptions below are historical. Virtual Camera includes app-local media
+simulation and an optional scoped Camera1 module; Camera2/CameraX replacement and
+universal third-party support are not implemented.
+
+Start with the [complete setup and troubleshooting guide](docs/SETUP_AND_TROUBLESHOOTING.md)
+(Roman Urdu, with exact UI labels). It covers another-device installation,
+permissions, normal non-root use, Virtual Master guest setup, LSPosed scope,
+capture/save issues, metadata, rollback, and validation. Executed checks and
+device-specific limitations are recorded in [verification results](docs/VERIFICATION.md).
+
 A Flutter + native Android (Kotlin) application for testing mock locations on a
 developer-controlled device.
 

@@ -271,3 +271,166 @@ scope/test pass is pending; manager import completion has not yet been confirmed
   (`com.android.camera2`, 2.0.002) was already checked alongside GpsCamera.
   Therefore scope alone does not establish why the target feed is absent;
   app allowlist and actual camera API/preview still need verification.
+
+- VM manual check after the watermark/status build: Map opens with the persisted
+  coordinate selection, Virtual Camera shows Automatic detection with no image
+  chip, Cam shows the same selected image and captures/saves it successfully to
+  Pictures/LocationStamp. Capture review has no top SIMULATED/Relocation watermark.
+  VM camera target preview was opened, but replacement is not established by this
+  scene alone (the selected source and physical scene are visually similar).
+- Follow-up UX fix: background capability polling no longer sets the global busy
+  flag or disables media/target controls. Concurrent diagnostic requests coalesce.
+  Target cards retain the last unsupported/error/closed result after the recent
+  heartbeat expires. Removed the unused VCAM target from the guest app allowlist;
+  kept Camera selected. No VCAM app/module was enabled or used.
+- Final source checks: analyzer clean; 63 Flutter tests plus the unchanged 40
+  explicit unit tests passed (103 host tests). Final Gradle debug + AndroidTest
+  build successful in 25 seconds. Native code is unchanged since the 16-device-test
+  pass above. Final APK bytes: 212111134; SHA-256 `e358088d71f3e5a48b1d9ca401006a02f61ca5f1513abb10408439676f41ca13`.
+
+- Coordinated guest test at approximately 08:23–08:24: **Test Relocation Camera1
+  module** opened successfully. Pressing Capture returned a selected-source JPEG
+  and the helper verified its EXIF Software simulated marker, displaying
+  “Simulated JPEG received through Camera1 hook; capture-event metadata present.”
+  This proves the embedded Camera1 preview/JPEG path in Relocation's scoped test
+  process. It does not establish compatibility with another app. Earlier apparent
+  helper exits were not a reproducible crash; the fresh coordinated test succeeded.
+- Guest Camera app was subsequently force-stopped through its Android App info
+  page (confirmed dialog, no storage clear/disable). A fresh external result is
+  still unverified. Native VirtualDeviceManager creation remains unavailable.
+
+
+### Camera preview works but target capture/save fails — follow-up
+
+Owner confirmed the failing screen is the **VM Camera app**, not Relocation Cam
+or the helper. Found the Camera1 hook explicitly rejected any JPEG request with
+additional RAW/postview callbacks. AOSP PhotoModule registers these callbacks
+alongside JPEG, even though its auxiliary callbacks only record timing:
+https://android.googlesource.com/platform/packages/apps/Camera2/+/3574026/src/com/android/camera/PhotoModule.java .
+
+Changed the hook to deliver asynchronous shutter, nullable unavailable RAW,
+bounded selected-media NV21 postview, then JPEG on the requesting looper. Actual
+RAW/DNG remains unsupported; no physical raw frame is substituted. Unsafe or
+failed auxiliary postview generation does not discard a successfully generated
+JPEG. Added a selected-pixel/postview-dimension regression and changed the helper
+to exercise the combined four-callback request rather than JPEG-only.
+
+Gradle debug + AndroidTest build: successful in approximately one minute. Physical
+instrumentation and VM target saved-file checks follow; this build success alone
+does not establish the bug is fixed on the target.
+
+- Capture callback fix artifact: `build/app/outputs/apk/debug/app-debug.apk`,
+  212,111,134 bytes; SHA-256
+  `1071e32e49e9f172ce87f39f6a9b0fdfa6344d10e32d94e17850cf55fde1abb5`.
+  New AndroidTest APK has 17 expected tests (one new postview regression).
+  Latest Flutter checks remain 63 default + 40 explicit unit tests passed;
+  this follow-up changes Kotlin only. Wi-Fi ADB transfer disconnected before
+  success; do not treat this artifact as installed until confirmed below.
+- Complete Roman Urdu setup/troubleshooting guide added as
+  `SETUP_AND_TROUBLESHOOTING.md`, linked from README and technical guides.
+
+
+### 2026-10-18 — resumed VM capture investigation
+
+- Callback-fix APK SHA-256 `1071e32e49e9f172ce87f39f6a9b0fdfa6344d10e32d94e17850cf55fde1abb5`
+  installed on physical host with Success. Native instrumentation: OK (17 tests),
+  3.596 seconds. Guest import of Relocation-Capture-update.apk was separately
+  confirmed Imported successfully. Guest Camera was explicitly force-stopped
+  through App info without clearing data, then relaunched.
+- Capture on that guest Camera reproduced the disabled-shutter/no-confirmed-save
+  symptom. Therefore the auxiliary-callback fix alone is not marked sufficient.
+- Follow-up isolates JPEG processing from preview rendering's potentially blocking
+  Surface.lockCanvas, and simulates scoped Camera1 autofocus asynchronously rather
+  than waiting on the dummy physical preview's HAL focus. Cancellation/session
+  closure invalidates pending autofocus. The helper now tests autofocus followed
+  by the combined four-callback JPEG request.
+- Added fixed-vocabulary capture stages to the existing UID/allowlist-gated report
+  channel. Target UI differentiates requested/ready/delivered/failed callbacks and
+  explicitly does not claim a target Gallery file was saved merely on delivery.
+- Flutter analyzer clean; 64 default host tests passed, including the new delivery
+  wording regression. The unchanged 40 explicit unit tests passed earlier.
+  Final follow-up native build/device verification continues below.
+
+- Autofocus/capture-worker build completed successfully in 19 seconds. APK:
+  `build/app/outputs/apk/debug/app-debug.apk`, 212112600 bytes,
+  SHA-256 `8420a869cf4940f71237273608e162a8fa2dbfb12d32bdca8c13dabacd11ddb4`. Installed on physical host (Success), instrumentation
+  OK (17 tests), 3.336 seconds. Copied to host Downloads as
+  `Relocation-Focus-update.apk` for guest import.
+- Guest currently retains callback-only build `1071e32…`; the newer autofocus/
+  worker build must not be described as guest-installed yet. Import navigation
+  was interrupted by a VM advertisement and then the physical lock screen.
+  The owner was asked to unlock normally; no authentication bypass attempted.
+  External saved-file verification for this new build is still pending.
+
+
+### 2026-10-18 — guest import and physical-preview lifecycle follow-up
+
+- Superseding the pending-import note above: guest Import Records confirmed the
+  autofocus/worker build `8420a869…` imported successfully. The helper completed
+  autofocus plus RAW-unavailable/postview/JPEG callbacks and recognized simulated
+  metadata. Camera target diagnostics reported JPEG callback delivered. Delivery
+  is not evidence of a target-owned Gallery file.
+- The stock guest Camera still greyed its shutter on capture. Gallery's Camera
+  album was inspected; an older physical JPEG's details were checked without
+  editing/deleting it. No new simulated Camera-album file has been verified.
+- Further isolated synthetic preview from physical HAL start/stop: prepared scoped
+  virtual sessions skip physical startPreview/stopPreview, and capture pauses the
+  synthetic feed until the target restarts preview, matching Camera1 lifecycle.
+  OFF restoration and unscoped apps retain the physical path.
+- Initial build used shell JDK17 and failed in the existing MapLibre dependency
+  with invalid source release21. Rebuilt using Android Studio's JBR21:
+  `JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest`.
+  Build successful in31 seconds. APK212112600 bytes, SHA256
+  `5f9c73e082352458d0ca098b6936279b6084af3183d92c63ef9151008ef0e64a`.
+- Exact transported APK SHA verified; physical package update Success. Native
+  instrumentation OK(17 tests),3.556 seconds. Guest Import Records separately
+  confirmed the new `Relocation-Preview-update.apk` import successful.
+- Force-stopped guest Camera through confirmed App-info dialog, with no storage
+  clear. Pre-reboot capture still greyed the shutter. A full guest-only restart
+  was then confirmed through Virtual Master Restart VM, and Android boot animation
+  observed. This entry does not claim the target save issue is resolved.
+
+
+### Render isolation and OFF comparison
+
+- Guest restart completed to its home screen. Virtual ON still showed a grey
+  shutter, including on a subsequent reopen before a new capture tap. OFF
+  comparison restored the live physical preview; a normal capture produced a
+  new thumbnail and an enabled shutter after20 seconds. Gallery file details
+  for that physical comparison were not inspected.
+- Moved Surface.lockCanvas/drawing onto a separate executor, bounded to one owned
+  bitmap with no growing frame queue. Preview callbacks and source/config clock
+  continue independently of a stalled consumer surface. Queued render shutdown
+  still runs its closed check/finally to recycle its owned bitmap.
+- Added first one-shot preview callback verification to the explicit native
+  Camera1 helper. It still does not automatically save photos.
+- Debug + AndroidTest build successful in28 seconds using JBR21. APK SHA256
+  `248077b34f6548b7eb5c76cfcafb2c832bf384f45e08f1d707f7ddb27ceabaa7`,
+  212112600 bytes. Exact reconstructed transport SHA verified; physical update
+  Success; instrumentation OK(17 tests),3.281 seconds. Guest import requested
+  from `Relocation-Render-update.apk`; completion/device results follow below.
+
+
+### Callback event-looper correction (engine4)
+
+- Render-isolation APK was guest-installed: updated helper displayed its new
+  first-preview-callback message, then received a simulated JPEG plus auxiliary
+  callbacks. This is a helper result, not a stock Camera Gallery-save result.
+- Owner reports stock Camera still disables shutter and saves no new image after
+  force-stop/restart. Camera2/CameraX replacement remains unimplemented; the
+  package name com.android.camera2 does not establish which camera API it uses.
+- Corrected autofocus, preview, and JPEG dispatch to Camera1's existing event
+  handler (looper chosen at camera open), rather than the request-time looper.
+  Helper now requests JPEG from a separate HandlerThread and rejects a callback
+  on that request thread. This tests a distinction absent from the earlier helper.
+- Added bounded, UID/target-gated engine revision, capture counter, last stage
+  time, and callback class diagnostics. Only Java class identifiers are accepted;
+  no arbitrary exception text/media paths are reported. Unsupported capture
+  attempts now report failure instead of retaining a misleading prior stage.
+- JBR21 debug + AndroidTest build successful in19 seconds. APK212112600 bytes;
+  SHA256 `34d709d7051f9e6dac2b0c6bbf7d34978b305cf29b37da30c8e894a7dbaa4b0a`.
+  Exact device transport SHA verified; physical package update Success; native
+  instrumentation OK(17 tests),3.446 seconds. Host Downloads also contains
+  `Relocation-Event-update.apk`. Guest update requested through Virtual Master's
+  installed-app Import; it displayed Imported and returned to guest drawer.
+  New helper/event revision and external saved-file verification continue below.

@@ -21,8 +21,15 @@ internal class HookMedia(private val context: Context, private val target: Strin
         context.contentResolver.call(uri, "config", target, null) ?: Bundle.EMPTY
     } catch (_: Exception) { Bundle.EMPTY }
     fun report(phase: String) {
-        try { context.contentResolver.call(uri, "report", target, Bundle().apply { putString("phase", phase) }) }
+        try { context.contentResolver.call(uri, "report", target, Bundle().apply { putString("phase", phase); putInt("engine", 4) }) }
         catch (_: Exception) { /* No fallback to public storage or unscoped IPC. */ }
+    }
+    fun reportCapture(stage: String, callbackClass: String? = null) {
+        try { context.contentResolver.call(uri, "captureReport", target, Bundle().apply {
+            putString("stage", stage)
+            callbackClass?.let { putString("callbackClass", it) }
+        }) }
+        catch (_: Exception) { }
     }
     fun frame(video: Boolean, positionMs: Long): Bitmap {
         return context.contentResolver.openFileDescriptor(sourceUri, "r")!!.use { fd ->
@@ -81,6 +88,15 @@ internal class HookMedia(private val context: Context, private val target: Strin
         }
     }
     companion object {
+        /** Camera1 auxiliary postview, derived only from the captured simulated JPEG. */
+        fun postview(jpeg: ByteArray, width: Int, height: Int): ByteArray {
+            require(width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0 && width.toLong() * height <= 4_000_000)
+            val decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: error("Invalid simulated JPEG")
+            try {
+                val fitted = fitted(decoded, width, height, 0, false)
+                return try { nv21(fitted) } finally { fitted.recycle() }
+            } finally { decoded.recycle() }
+        }
         fun fitted(source: Bitmap, width: Int, height: Int, rotation: Int, mirror: Boolean): Bitmap {
             require(width > 0 && height > 0 && width.toLong() * height <= 8_000_000)
             val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)

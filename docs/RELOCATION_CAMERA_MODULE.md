@@ -1,12 +1,14 @@
 # Relocation embedded Camera1 module and Developer Options reset
 
+**Current verified status — 2026-10-18:** Guest Camera1 helper preview/JPEG capture succeeded and verified the simulated EXIF marker. Relocation Cam preview/capture also succeeded. External target compatibility is still unverified; Camera2/CameraX replacement is unsupported. Earlier failures below are historical. See [complete installation and troubleshooting guide](SETUP_AND_TROUBLESHOOTING.md) and [verification record](VERIFICATION.md).
+
 Relocation now includes an optional legacy Xposed-compatible Camera1 module in
 its existing APK/package. A separate VCAM application is not used. The ordinary
 non-root app and internal simulator continue to work without Xposed classes.
-This is a first implementation, not a verified compatibility claim for a VM,
-social app, stock camera or any Camera2/CameraX consumer.
+The Android 9 guest helper has been verified; that result does not establish
+compatibility with other VMs, social apps, stock cameras or Camera2/CameraX.
 
-## Verified guest blocker — 2026-10-17
+## Historical guest blocker — 2026-10-17 (resolved for the helper on October 18)
 
 The controlled Camera1 helper test inside the current Virtual Master Android 9
 installation reports **Relocation module NOT loaded in this process**. Merely
@@ -51,6 +53,9 @@ Camera1 integration. Android 9/API 28 does not gain newer Android APIs through a
   setting; synthetic frames are bounded to ten frames/second. No microphone hook.
 - NV21 preview callbacks driven by the simulated clock, including one-shot and
   caller-buffer modes. Physical preview buffers are not forwarded while hooked.
+- JPEG requests may also register auxiliary RAW/postview callbacks. RAW receives
+  the unavailable/null notification; bounded NV21 postview is derived from the
+  simulated JPEG when dimensions permit. This is not RAW sensor output.
 - JPEG callback replacement snapshots capture-event time/playhead. JPEG EXIF
   marks simulated provenance and keeps the original image date separately.
   Source/gallery originals are read-only. Target apps may strip/rewrite metadata.
@@ -60,7 +65,7 @@ Camera1 integration. Android 9/API 28 does not gain newer Android APIs through a
 - Missing/corrupt media and decoder failures report failure rather than Active.
   Recent reports expire after five seconds; the UI refreshes while visible/ON.
 
-Camera2/CameraX, RAW/postview capture, non-NV21 callbacks, video recording output,
+Camera2/CameraX, actual RAW/DNG output, non-NV21 callbacks, video recording output,
 exact requested capture-size negotiation and universal OEM/social compatibility
 are unsupported. Camera2/CameraX calls remain normal and are reported unsupported.
 JPEG output is bounded to the source decode size, not the physical camera's full

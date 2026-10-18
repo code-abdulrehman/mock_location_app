@@ -109,6 +109,23 @@ class _TargetAppScreenState extends State<TargetAppScreen> {
     return 'Camera replacement unavailable · No recent target handshake';
   }
 
+  String? _captureStatus(String package) {
+    final states = _hookStatus['hookTargets'];
+    final entry = states is Map ? states[package] : null;
+    if (entry is! Map) return null;
+    return switch (entry['captureStage']) {
+      'requested' => 'Last capture: received; preparing selected media',
+      'ready' => 'Last capture: JPEG ready; waiting for target callback',
+      'delivered' => 'Last capture: JPEG delivered; check target Gallery save',
+      'auxiliary_failed' =>
+        'JPEG delivered; target rejected an auxiliary callback',
+      'callback_failed' => 'Last capture: target rejected the JPEG callback',
+      'failed' =>
+        'Last capture: generation failed; reselect media and reopen camera',
+      _ => null,
+    };
+  }
+
   @override
   void dispose() {
     _input.dispose();
@@ -215,6 +232,11 @@ class _TargetAppScreenState extends State<TargetAppScreen> {
                             ),
                             const SizedBox(height: 6),
                             Text(_targetStatus(package)),
+                            if (_captureStatus(package)
+                                case final capture?) ...[
+                              const SizedBox(height: 6),
+                              Text(capture),
+                            ],
                           ],
                         ),
                       ),

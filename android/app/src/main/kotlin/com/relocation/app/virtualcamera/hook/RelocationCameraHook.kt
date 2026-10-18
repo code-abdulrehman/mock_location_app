@@ -44,6 +44,12 @@ class RelocationCameraHook : IXposedHookLoadPackage {
         private val sessions = WeakHashMap<Camera, Session>()
         private val frontLenses = WeakHashMap<Camera, Boolean>()
         private fun enabled() = media.config().getBoolean("enabled", false)
+        private fun eventHandler(camera: Camera): Handler = try {
+            // Camera1 dispatches events on the looper selected when it opened,
+            // which can differ from the thread requesting autofocus/capture.
+            XposedHelpers.getObjectField(camera, "mEventHandler") as? Handler
+                ?: Handler(Looper.getMainLooper())
+        } catch (_: Exception) { Handler(Looper.getMainLooper()) }
         private fun session(camera: Camera) = synchronized(sessions) {
             sessions.getOrPut(camera) { Session(camera, media, frontLenses[camera] == true) }
         }
@@ -89,9 +95,14 @@ class RelocationCameraHook : IXposedHookLoadPackage {
                     }
                 })
             XposedHelpers.findAndHookMethod(Camera::class.java, "startPreview", object : XC_MethodHook() {
-                override fun afterHookedMethod(p: MethodHookParam) {
-                    if (p.hasThrowable() || !enabled()) return
-                    synchronized(sessions) { sessions[p.thisObject as Camera] }?.start()
+                override fun beforeHookedMethod(p: MethodHookParam) {
+                    val s = synchronized(sessions) { sessions[p.thisObject as Camera] } ?: return
+                    if (s.restoring || !s.intercepted || !enabled()) return
+                    // Synthetic surfaces/callbacks have their own clock. Starting
+                    // the HAL on an undrained dummy texture can block subsequent
+                    // stopPreview/restart operations, especially in Android VMs.
+                    p.result = null
+                    s.start()
                 }
             })
             for (name in listOf("setPreviewCallback", "setPreviewCallbackWithBuffer", "setOneShotPreviewCallback")) {
@@ -102,7 +113,7 @@ class RelocationCameraHook : IXposedHookLoadPackage {
                             if (synchronized(sessions) { sessions[camera]?.restoring } == true || !enabled()) return
                             val s = session(camera)
                             s.setCallback(p.args[0] as? Camera.PreviewCallback, name,
-                                Handler(Looper.myLooper() ?: Looper.getMainLooper()))
+                                eventHandler(camera))
                             // The selected-media clock drives callbacks; physical buffers
                             // are never forwarded and cannot stall the synthetic stream.
                             p.args[0] = null
@@ -119,6 +130,31 @@ class RelocationCameraHook : IXposedHookLoadPackage {
                         p.result = null
                     }
                 })
+            // Autofocus must follow the simulated source, not a physical HAL
+            // preview redirected to an undrained dummy texture inside a VM.
+            XposedHelpers.findAndHookMethod(Camera::class.java, "autoFocus", Camera.AutoFocusCallback::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(p: MethodHookParam) {
+                        val camera = p.thisObject as Camera
+                        val s = synchronized(sessions) { sessions[camera] }
+                        if (!enabled() || s?.active != true || !s.intercepted) return
+                        val callback = p.args[0] as? Camera.AutoFocusCallback
+                        val generation = s.focusGeneration.incrementAndGet()
+                        p.result = null
+                        eventHandler(camera).post {
+                            if (enabled() && s.active && s.intercepted && s.focusGeneration.get() == generation) callback?.onAutoFocus(true, camera)
+                        }
+                    }
+                })
+            XposedHelpers.findAndHookMethod(Camera::class.java, "cancelAutoFocus", object : XC_MethodHook() {
+                override fun beforeHookedMethod(p: MethodHookParam) {
+                    val s = synchronized(sessions) { sessions[p.thisObject as Camera] }
+                    if (enabled() && s?.active == true && s.intercepted) {
+                        s.focusGeneration.incrementAndGet()
+                        p.result = null
+                    }
+                }
+            })
             XposedHelpers.findAndHookMethod(Camera::class.java, "takePicture", Camera.ShutterCallback::class.java,
                 Camera.PictureCallback::class.java, Camera.PictureCallback::class.java, Camera.PictureCallback::class.java,
                 object : XC_MethodHook() {
@@ -126,24 +162,52 @@ class RelocationCameraHook : IXposedHookLoadPackage {
                         if (!enabled()) return
                         val s = synchronized(sessions) { sessions[p.thisObject as Camera] }
                         val jpeg = p.args[3] as? Camera.PictureCallback
-                        if (s == null || !s.intercepted || !s.active || jpeg == null || p.args[1] != null || p.args[2] != null) {
+                        if (s == null || !s.intercepted || !s.active || jpeg == null) {
+                            media.reportCapture("failed")
                             media.report("unsupported")
                             p.throwable = RuntimeException("Relocation Camera1 replacement requires a prepared preview and JPEG callback")
                             return
                         }
                         val event = ZonedDateTime.now()
+                        media.reportCapture("requested", jpeg.javaClass.name)
                         val position = s.position()
                         val shutter = p.args[0] as? Camera.ShutterCallback
-                        val callbackHandler = Handler(Looper.myLooper() ?: Looper.getMainLooper())
+                        val raw = p.args[1] as? Camera.PictureCallback
+                        val postview = p.args[2] as? Camera.PictureCallback
+                        val camera = p.thisObject as Camera
+                        val previewSize = if (postview != null) try { camera.parameters.previewSize } catch (_: Exception) { null } else null
+                        val callbackHandler = eventHandler(camera)
                         p.result = null
-                        shutter?.onShutter()
-                        s.capture(position, event) { result ->
-                            callbackHandler.post { jpeg.onPictureTaken(result, p.thisObject as Camera) }
+                        // Camera1 stops preview at capture; the target explicitly
+                        // restarts it after receiving JPEG. Match that lifecycle.
+                        s.pause(false)
+                        // Shutter is asynchronous, like Camera's normal event handler.
+                        callbackHandler.post { shutter?.onShutter() }
+                        s.capture(position, event, previewSize) { result, thumbnail ->
+                            callbackHandler.post {
+                                // RAW is unavailable (Camera1 explicitly permits null RAW data).
+                                // A selected-media NV21 postview is provided when its size is safe.
+                                // Auxiliary callbacks must not reject an otherwise valid JPEG request.
+                                var auxiliaryFailed = false
+                                try { raw?.onPictureTaken(null, camera) }
+                                catch (_: Exception) { auxiliaryFailed = true }
+                                try { postview?.onPictureTaken(thumbnail, camera) }
+                                catch (_: Exception) { auxiliaryFailed = true }
+                                try {
+                                    jpeg.onPictureTaken(result, camera)
+                                    media.reportCapture(if (result == null) "failed" else if (auxiliaryFailed) "auxiliary_failed" else "delivered")
+                                } catch (_: Exception) { media.reportCapture("callback_failed"); media.report("error") }
+                            }
                         }
                     }
                 })
             for (name in listOf("stopPreview", "release")) {
                 XposedHelpers.findAndHookMethod(Camera::class.java, name, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(p: MethodHookParam) {
+                        if (name != "stopPreview") return
+                        val s = synchronized(sessions) { sessions[p.thisObject as Camera] } ?: return
+                        if (!s.restoring && s.intercepted) p.result = null
+                    }
                     override fun afterHookedMethod(p: MethodHookParam) {
                         val s = synchronized(sessions) { sessions[p.thisObject as Camera] } ?: return
                         if (s.restoring) return
@@ -183,6 +247,13 @@ class RelocationCameraHook : IXposedHookLoadPackage {
         @Volatile var callbackFrame: ByteArray? = null
         private val thread = HandlerThread("RelocationCamera1").apply { start() }
         private val worker = Handler(thread.looper)
+        // A target may stop consuming its preview surface after shutter. Never
+        // queue JPEG delivery behind a blocking Surface.lockCanvas operation.
+        private val captureWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+        private val capturePending = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val renderWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+        private val renderPending = java.util.concurrent.atomic.AtomicBoolean(false)
+        val focusGeneration = java.util.concurrent.atomic.AtomicLong(0)
         private var output: Surface? = null
         private var ownsOutput = false
         @Volatile private var config = Bundle.EMPTY
@@ -192,7 +263,7 @@ class RelocationCameraHook : IXposedHookLoadPackage {
         @Volatile private var startedAt = 0L
         @Volatile private var duration = 0L
         private var decoder: android.media.MediaMetadataRetriever? = null
-        private var closed = false
+        @Volatile private var closed = false
         val buffers = java.util.concurrent.ConcurrentLinkedQueue<ByteArray>()
         @Volatile private var previewCallback: Camera.PreviewCallback? = null
         @Volatile private var callbackMode = "setPreviewCallback"
@@ -270,21 +341,7 @@ class RelocationCameraHook : IXposedHookLoadPackage {
                     val rotate = next.getInt("rotation")
                     val mirror = next.getBoolean("mirror") && frontLens
                     val surface = synchronized(this@Session) { output }
-                    if (surface?.isValid == true) {
-                        val canvas = surface.lockCanvas(null)
-                        try {
-                            canvas.drawColor(Color.BLACK)
-                            val swap = rotate % 180 != 0
-                            val sw = if (swap) frame.height else frame.width
-                            val sh = if (swap) frame.width else frame.height
-                            val scale = maxOf(canvas.width.toFloat()/sw, canvas.height.toFloat()/sh)
-                            canvas.translate(canvas.width/2f, canvas.height/2f)
-                            if (mirror) canvas.scale(-1f,1f)
-                            canvas.rotate(rotate.toFloat()); canvas.scale(scale,scale)
-                            canvas.drawBitmap(frame, -frame.width/2f, -frame.height/2f, android.graphics.Paint(3))
-                        } finally { surface.unlockCanvasAndPost(canvas) }
-                        markFrame()
-                    }
+                    if (surface?.isValid == true) render(frame, surface, rotate, mirror)
                     if (needsFrames) {
                         val params = camera.parameters
                         if (params.previewFormat != ImageFormat.NV21) {
@@ -305,21 +362,70 @@ class RelocationCameraHook : IXposedHookLoadPackage {
                   finally { transientFrame?.recycle() }
             }
         }
+        private fun render(frame: Bitmap, surface: Surface, rotation: Int, mirror: Boolean) {
+            // A consumer can stop acquiring buffers while it waits for the first
+            // preview callback or JPEG. Never block the callback/media clock on
+            // that consumer's Surface.lockCanvas. Keep at most one owned frame.
+            if (!renderPending.compareAndSet(false, true)) return
+            val owned = try { frame.copy(Bitmap.Config.ARGB_8888, false) }
+                catch (_: Exception) { null } catch (_: OutOfMemoryError) { null }
+            if (owned == null) { renderPending.set(false); return }
+            try {
+                renderWorker.execute {
+                    try {
+                        if (!active || closed || !surface.isValid) return@execute
+                        val canvas = surface.lockCanvas(null)
+                        try {
+                            canvas.drawColor(Color.BLACK)
+                            val swap = rotation % 180 != 0
+                            val sw = if (swap) owned.height else owned.width
+                            val sh = if (swap) owned.width else owned.height
+                            val scale = maxOf(canvas.width.toFloat()/sw, canvas.height.toFloat()/sh)
+                            canvas.translate(canvas.width/2f, canvas.height/2f)
+                            if (mirror) canvas.scale(-1f,1f)
+                            canvas.rotate(rotation.toFloat()); canvas.scale(scale,scale)
+                            canvas.drawBitmap(owned, -owned.width/2f, -owned.height/2f, android.graphics.Paint(3))
+                        } finally { surface.unlockCanvasAndPost(canvas) }
+                        if (active && !closed) markFrame()
+                    } catch (_: Exception) {
+                        if (active && !closed && surface.isValid) media.report("error")
+                    } finally { owned.recycle(); renderPending.set(false) }
+                }
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                owned.recycle(); renderPending.set(false)
+            }
+        }
         private fun mediaSource(retriever: android.media.MediaMetadataRetriever) {
             // Retriever duplicates the authorized descriptor; never copies gallery originals into targets.
             val fieldContext = media // keep URI access behind the same scoped client
             fieldContext.withSource { retriever.setDataSource(it) }
         }
-        fun capture(position: Long, time: ZonedDateTime, callback: (ByteArray?) -> Unit) {
+        fun capture(position: Long, time: ZonedDateTime, postviewSize: Camera.Size?, callback: (ByteArray?, ByteArray?) -> Unit) {
+            if (closed || !capturePending.compareAndSet(false, true)) {
+                media.reportCapture("failed"); callback(null, null); return
+            }
             val options = media.config()
-            worker.post {
-                val bytes = try {
-                    val current = media.config()
-                    check(current.getBoolean("enabled") && current.getString("sourceId") == options.getString("sourceId"))
-                    media.jpeg(options.getBoolean("video"), position, options.getInt("rotation"), options.getBoolean("mirror") && frontLens, time)
-                } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null }
-                media.report(if (bytes == null) "error" else "capture")
-                callback(bytes)
+            try {
+                captureWorker.execute {
+                    try {
+                        val bytes = try {
+                            val current = media.config()
+                            check(!closed && current.getBoolean("enabled") && current.getString("sourceId") == options.getString("sourceId"))
+                            media.jpeg(options.getBoolean("video"), position, options.getInt("rotation"), options.getBoolean("mirror") && frontLens, time)
+                        } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null }
+                        val thumbnail = if (bytes != null && postviewSize != null) {
+                            try { HookMedia.postview(bytes, postviewSize.width, postviewSize.height) }
+                            catch (_: Exception) { null } catch (_: OutOfMemoryError) { null }
+                        } else null
+                        if (!closed) {
+                            media.reportCapture(if (bytes == null) "failed" else "ready")
+                            media.report(if (bytes == null) "error" else "capture")
+                            callback(bytes, thumbnail)
+                        }
+                    } finally { capturePending.set(false) }
+                }
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                capturePending.set(false); media.reportCapture("failed"); callback(null, null)
             }
         }
         fun markFrame() {
@@ -327,6 +433,7 @@ class RelocationCameraHook : IXposedHookLoadPackage {
             if (now - lastFrameReport >= 1000) { lastFrameReport = now; media.report("preview") }
         }
         fun pause(reportClosed: Boolean = true) {
+            focusGeneration.incrementAndGet()
             active = false
             worker.removeCallbacks(tick)
             worker.post {
@@ -357,6 +464,10 @@ class RelocationCameraHook : IXposedHookLoadPackage {
         }
         fun close() {
             closed = true; pause()
+            captureWorker.shutdownNow()
+            // Let a queued render enter its closed check/finally so its owned
+            // bitmap is always recycled, even when close races submission.
+            renderWorker.shutdown()
             previewCallback = null; buffers.clear()
             worker.post {
                 synchronized(this) { if (ownsOutput) output?.release(); output = null }

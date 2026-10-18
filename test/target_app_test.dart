@@ -109,6 +109,40 @@ void main() {
     expect(find.textContaining('No recent target handshake'), findsNothing);
   });
 
+  testWidgets(
+    'JPEG delivery status never claims the target saved a Gallery file',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'vc.targets': ['com.example.camera'],
+      });
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(virtualCameraChannel, (call) async {
+            if (call.method == 'targetApps') return <dynamic>[];
+            if (call.method == 'hookStatus') {
+              return {
+                'hookTargets': {
+                  'com.example.camera': {
+                    'recent': false,
+                    'active': false,
+                    'phase': 'closed',
+                    'captureStage': 'delivered',
+                  },
+                },
+              };
+            }
+            return null;
+          });
+      await tester.pumpWidget(const MaterialApp(home: TargetAppScreen()));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Last capture: JPEG delivered; check target Gallery save'),
+        findsOneWidget,
+      );
+      expect(find.text('Photo saved'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   test('target packages validate and persist without enabling hooks', () async {
     SharedPreferences.setMockInitialValues({});
     expect(TargetAppManager.validPackage('com.example.camera'), true);

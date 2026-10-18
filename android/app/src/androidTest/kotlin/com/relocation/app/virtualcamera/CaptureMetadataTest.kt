@@ -299,6 +299,26 @@ class EmbeddedHookSecurityTest {
             assertEquals(90, nv21[9].toInt() and 255)
         } finally { rotated.recycle(); source.recycle() }
     }
+    @Test fun jpegPostviewUsesSelectedPixelsAndRejectsUnsafeDimensions() {
+        val source = Bitmap.createBitmap(12, 8, Bitmap.Config.ARGB_8888)
+        val bytes = java.io.ByteArrayOutputStream()
+        try {
+            source.eraseColor(android.graphics.Color.RED)
+            assertTrue(source.compress(Bitmap.CompressFormat.JPEG, 95, bytes))
+            val postview = com.relocation.app.virtualcamera.hook.HookMedia.postview(bytes.toByteArray(), 4, 2)
+            assertEquals(12, postview.size)
+            assertTrue((postview[0].toInt() and 255) in 79..85)
+            assertTrue((postview[8].toInt() and 255) > 230)
+            try {
+                com.relocation.app.virtualcamera.hook.HookMedia.postview(bytes.toByteArray(), 4000, 4000)
+                fail("Oversized postview accepted")
+            } catch (_: IllegalArgumentException) { }
+            try {
+                com.relocation.app.virtualcamera.hook.HookMedia.postview(bytes.toByteArray(), 3, 3)
+                fail("Odd NV21 dimensions accepted")
+            } catch (_: IllegalArgumentException) { }
+        } finally { source.recycle() }
+    }
     @Test fun developerResetRequiresConsentAndAnOnToOffTransition() {
         val policy = com.relocation.app.DeveloperModeResetPolicy.Companion
         assertTrue(policy.shouldReset(true, false, true))
