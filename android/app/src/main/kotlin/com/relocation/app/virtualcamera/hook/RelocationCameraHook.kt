@@ -219,10 +219,12 @@ class RelocationCameraHook : IXposedHookLoadPackage {
                     }
                 })
             }
-            // Detection only: Camera2/CameraX surfaces are not replaced by this Camera1 backend.
+            try { Camera2Hook(context, media).install() }
+            catch (_: Throwable) { if (media.config().getBoolean("camera2")) media.report("unsupported") }
+            // A separate opt-in backend handles supported API28 Camera2 paths.
             val unsupported = object : XC_MethodHook() {
                 override fun beforeHookedMethod(p: MethodHookParam) {
-                    if (enabled()) media.report("unsupported")
+                    if (enabled() && (Build.VERSION.SDK_INT != 28 || !media.config().getBoolean("camera2"))) media.report("unsupported")
                 }
             }
             XposedHelpers.findAndHookMethod(CameraManager::class.java, "openCamera", String::class.java,

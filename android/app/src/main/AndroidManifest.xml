@@ -55,6 +55,7 @@
             android:authorities="com.relocation.app.virtualfeed"
             android:exported="true" android:grantUriPermissions="false" />
         <activity android:name=".virtualcamera.hook.Camera1TestActivity" android:exported="false" />
+        <activity android:name=".virtualcamera.hook.Camera2TestActivity" android:exported="false" />
 
         <!-- Local, bound capture worker; no background feed without authorization. -->
         <service android:name=".virtualcamera.FrameProcessingService" android:exported="false" />

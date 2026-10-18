@@ -13,7 +13,7 @@ Relocation ek hi app hai: **Map, Virtual Camera, Cam, Settings**. Alag VCAM app 
 | Internal video playback/photo from frame | Loop, rotation, mirroring, current playhead capture | Code/tests available; complete video device matrix pending |
 | Embedded Camera1 module | Scoped preview, NV21 callbacks, simulated JPEG | Android 9 guest helper mein preview aur EXIF-marked JPEG callback verify hua |
 | Other Camera1 apps | Framework + scope + app allowlist required | Har target ka preview **aur saved photo** separately verify karna hai |
-| Camera2/CameraX replacement | Unsupported by current hook | Real camera normal reh sakti hai; selection is limitation ko change nahi karti |
+| Camera2 / compatible CameraX paths | Opt-in experimental Android 9 session/preview + JPEG/YUV planes | Default OFF; [exact setup/limits](CAMERA2_COMPATIBILITY.md). Har target ka actual preview/capture/save test required |
 | Native virtual camera creation | Ordinary APK ke liye unavailable in current build | Capability detection/fallback implemented; registration implemented nahi |
 | Virtual video recording/MP4 export | Not implemented | Video source select karna recording replacement ke barabar nahi |
 | LSPatch | Injection backend not implemented | Is build ke liye setup/download karne ki zaroorat nahi |
@@ -242,7 +242,7 @@ App-streaming virtual-device creation documented privileged role/permission envi
 | Active — Relocation Camera1 module | Recent external target frame/capture report | Actual preview aur saved file still visually verify karein |
 | Module NOT loaded / not active | Own process mein framework module unavailable | Guest/runtime/module enablement/restart check karein |
 | Camera replacement unavailable / no recent handshake | Current target activity confirm nahi | Last result, process/scope/allowlist aur refresh check karein |
-| Camera2/CameraX unsupported | Current hook us API ko replace nahi karta | Internal Cam ya explicitly compatible Camera1 test target |
+| Camera2 path unsupported | Compatibility switch OFF, API28 ke ilawa Android version, ya unsupported output/session | Android 9 guest mein experimental mode aur Camera2 test use karein; private/protected/recording paths supported nahi |
 | Selected Media Invalid | Missing/corrupt/failed decode | Valid source reselect karein |
 | Camera Replacement Failed | Processing error retained | Source, permissions, decoder, resource state investigate karein |
 
@@ -260,7 +260,7 @@ Yeh expected API limitation hai. Reinstall/data clear se Android 9 mein newer AP
 
 ### 12.3 Image Relocation mein hai, doosri app real camera dikhati hai
 
-Pehle same Android instance confirm karein. Phir framework runtime → Relocation enablement → scope → app allowlist → fresh target process → actual Camera1 API check karein. Camera2/CameraX target current implementation se supported nahi. Internal fallback doosri app mein automatically route nahi hota.
+Pehle same Android instance confirm karein. Phir framework runtime → Relocation enablement → scope → app allowlist → fresh target process → actual Camera1 API check karein. Android 9 par experimental Camera2 switch se standard preview/JPEG/YUV paths test ho sakte hain; CameraX private-buffer/recording paths aur universal app compatibility supported nahi. Internal fallback doosri app mein automatically route nahi hota.
 
 ### 12.4 Preview virtual hai, Capture/save nahi hota
 

@@ -2,8 +2,10 @@
 
 Current Android navigation: **Map · Virtual Camera · Cam · Settings**. The older
 phase descriptions below are historical. Virtual Camera includes app-local media
-simulation and an optional scoped Camera1 module; Camera2/CameraX replacement and
-universal third-party support are not implemented.
+simulation, a scoped Camera1 module, and an opt-in experimental Android 9
+Camera2 preview/JPEG/YUV backend. Compatible CameraX plane consumers may use
+that backend; universal third-party support is not claimed. See
+[Camera2 setup and limits](docs/CAMERA2_COMPATIBILITY.md).
 
 Start with the [complete setup and troubleshooting guide](docs/SETUP_AND_TROUBLESHOOTING.md)
 (Roman Urdu, with exact UI labels). It covers another-device installation,

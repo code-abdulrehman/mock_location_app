@@ -102,7 +102,9 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: TargetAppScreen()));
     await tester.pumpAndSettle();
     expect(
-      find.textContaining('Camera2/CameraX or unsupported capture API'),
+      find.textContaining(
+        'Unsupported camera path or Camera2 compatibility disabled',
+      ),
       findsOneWidget,
     );
     expect(find.textContaining('feed active'), findsNothing);

@@ -51,6 +51,7 @@ class VirtualCameraController extends ChangeNotifier {
   Map<String, dynamic>? media;
   Map<String, dynamic> diagnostics = {};
   bool enabled = false, busy = false, loop = true, mirror = false;
+  bool camera2 = false;
   int rotation = 0;
   CameraBackend backend = CameraBackend.automatic;
   String? error, lastCapture, lastTest;
@@ -84,6 +85,9 @@ class VirtualCameraController extends ChangeNotifier {
   };
   String get backendExplanation {
     if (hookSelected && hookBackend.available) {
+      if (camera2) {
+        return 'Relocation module detected. Camera1 remains available. Experimental Android 9 Camera2 preview/JPEG/YUV paths are enabled for selected targets; CameraX depends on its output path. Reopen targets after changing this setting. Protected/private buffers, RAW and recording are unsupported.';
+      }
       return 'Detected Relocation Camera1 module. Only scoped Camera1 targets can receive this source. Selecting an app here also requires enabling its scope in LSPosed. Camera2/CameraX are unsupported.';
     }
     if (backend == CameraBackend.lsposed) return hookBackend.limitation;
@@ -104,10 +108,14 @@ class VirtualCameraController extends ChangeNotifier {
     if (error != null) return 'Camera Replacement Failed';
     if (hookSelected && hookBackend.available) {
       return hookActive
-          ? 'Virtual Camera Active — Relocation Camera1 module'
+          ? (diagnostics['hookCamera2FeedActive'] == true
+                ? 'Virtual Camera Active — experimental Camera2 path'
+                : 'Virtual Camera Active — Relocation Camera1 module')
           : (diagnostics['hookInternalFeedActive'] == true
                 ? 'Module test active in Relocation — no external feed confirmed'
-                : 'Virtual Camera Ready — waiting for a scoped Camera1 target');
+                : (camera2
+                      ? 'Virtual Camera Ready — waiting for a scoped compatible target'
+                      : 'Virtual Camera Ready — waiting for a scoped Camera1 target'));
     }
     return nativeActive
         ? 'Virtual Camera Active — authorized virtual-device context'
@@ -124,6 +132,7 @@ class VirtualCameraController extends ChangeNotifier {
       enabled = prefs.getBool('vc.enabled') ?? false;
       loop = prefs.getBool('vc.loop') ?? true;
       mirror = prefs.getBool('vc.mirror') ?? false;
+      camera2 = prefs.getBool('vc.camera2') ?? false;
       rotation = prefs.getInt('vc.rotation') ?? 0;
       final storedMethod = prefs.getString('vc.backend');
       backend = CameraBackend.values.firstWhere(
@@ -170,6 +179,7 @@ class VirtualCameraController extends ChangeNotifier {
       'loop': loop,
       'mirror': mirror,
       'rotation': rotation,
+      'camera2': camera2,
     });
     final prefs = await SharedPreferences.getInstance();
     await virtualCameraChannel.invokeMethod<dynamic>('setHookTargets', {
@@ -190,6 +200,7 @@ class VirtualCameraController extends ChangeNotifier {
     await prefs.setBool('vc.enabled', enabled);
     await prefs.setBool('vc.loop', loop);
     await prefs.setBool('vc.mirror', mirror);
+    await prefs.setBool('vc.camera2', camera2);
     await prefs.setInt('vc.rotation', rotation);
     await prefs.setString('vc.backend', backend.name);
   }
@@ -198,6 +209,7 @@ class VirtualCameraController extends ChangeNotifier {
     bool? on,
     bool? looping,
     bool? mirrored,
+    bool? camera2Compatibility,
     int? degrees,
     CameraBackend? method,
   }) async {
@@ -205,6 +217,7 @@ class VirtualCameraController extends ChangeNotifier {
     enabled = on ?? enabled;
     loop = looping ?? loop;
     mirror = mirrored ?? mirror;
+    camera2 = camera2Compatibility ?? camera2;
     rotation = degrees ?? rotation;
     backend = method ?? backend;
     error = null;

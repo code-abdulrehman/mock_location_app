@@ -1,6 +1,8 @@
 # Relocation embedded Camera1 module and Developer Options reset
 
-**Current verified status — 2026-10-18:** Guest Camera1 helper preview/JPEG capture succeeded and verified the simulated EXIF marker. Relocation Cam preview/capture also succeeded. External target compatibility is still unverified; Camera2/CameraX replacement is unsupported. Earlier failures below are historical. See [complete installation and troubleshooting guide](SETUP_AND_TROUBLESHOOTING.md) and [verification record](VERIFICATION.md).
+**Latest implementation update — 2026-10-18:** Optional experimental Android 9 Camera2 session/preview and JPEG/YUV-plane replacement is now implemented, with a separate real Camera2 capture/save test. It is OFF by default and is not a universal CameraX/OEM compatibility claim. See [Camera2 setup and limits](CAMERA2_COMPATIBILITY.md). Older Camera1-only/unsupported observations below describe preceding builds; actual execution results are in [verification](VERIFICATION.md).
+
+**Earlier Camera1 verification — 2026-10-18:** Guest Camera1 helper preview/JPEG capture succeeded and verified the simulated EXIF marker. Relocation Cam preview/capture also succeeded. External target compatibility is still unverified; Camera2/CameraX replacement is unsupported. Earlier failures below are historical. See [complete installation and troubleshooting guide](SETUP_AND_TROUBLESHOOTING.md) and [verification record](VERIFICATION.md).
 
 Relocation now includes an optional legacy Xposed-compatible Camera1 module in
 its existing APK/package. A separate VCAM application is not used. The ordinary

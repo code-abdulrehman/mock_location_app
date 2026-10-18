@@ -21,7 +21,7 @@ internal class HookMedia(private val context: Context, private val target: Strin
         context.contentResolver.call(uri, "config", target, null) ?: Bundle.EMPTY
     } catch (_: Exception) { Bundle.EMPTY }
     fun report(phase: String) {
-        try { context.contentResolver.call(uri, "report", target, Bundle().apply { putString("phase", phase); putInt("engine", 4) }) }
+        try { context.contentResolver.call(uri, "report", target, Bundle().apply { putString("phase", phase); putInt("engine", 5) }) }
         catch (_: Exception) { /* No fallback to public storage or unscoped IPC. */ }
     }
     fun reportCapture(stage: String, callbackClass: String? = null) {
@@ -68,7 +68,8 @@ internal class HookMedia(private val context: Context, private val target: Strin
             }
         }
     }
-    fun jpeg(video: Boolean, position: Long, rotation: Int, mirror: Boolean, time: ZonedDateTime): ByteArray {
+    fun jpeg(video: Boolean, position: Long, rotation: Int, mirror: Boolean, time: ZonedDateTime,
+        outputWidth: Int = 0, outputHeight: Int = 0): ByteArray {
         val originalDate = try {
             if (video) null else context.contentResolver.openFileDescriptor(sourceUri, "r")?.use {
                 ExifInterface(it.fileDescriptor).getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
@@ -77,12 +78,14 @@ internal class HookMedia(private val context: Context, private val target: Strin
         val bitmap = frame(video, position)
         val matrix = Matrix().apply { postRotate(rotation.toFloat()); if (mirror) postScale(-1f, 1f) }
         val transformed = if (matrix.isIdentity) bitmap else Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        val output = if (outputWidth > 0 && outputHeight > 0) fitted(transformed, outputWidth, outputHeight, 0, false) else transformed
         val file = File.createTempFile("relocation-simulated-", ".jpg", context.cacheDir)
         try {
-            file.outputStream().use { check(transformed.compress(Bitmap.CompressFormat.JPEG, 95, it)) }
-            CaptureMetadataWriter.write(file, time, transformed.width, transformed.height, originalDate, video)
+            file.outputStream().use { check(output.compress(Bitmap.CompressFormat.JPEG, 95, it)) }
+            CaptureMetadataWriter.write(file, time, output.width, output.height, originalDate, video)
             return file.readBytes()
         } finally {
+            if (output !== transformed) output.recycle()
             if (transformed !== bitmap) transformed.recycle()
             bitmap.recycle(); file.delete()
         }

@@ -88,10 +88,13 @@ class _TargetAppScreenState extends State<TargetAppScreen> {
     final entry = states is Map ? states[package] : null;
     if (entry is Map) {
       if (entry['recent'] == true && entry['active'] == true) {
+        if (entry['phase'] == 'preview2' || entry['phase'] == 'capture2') {
+          return 'Experimental Camera2 frames delivered; verify preview and saved output';
+        }
         return 'Relocation Camera1 feed active; verify preview/capture visually';
       }
       if (entry['phase'] == 'unsupported') {
-        return 'Camera2/CameraX or unsupported capture API; replacement unavailable';
+        return 'Unsupported camera path or Camera2 compatibility disabled; replacement unavailable';
       }
       if (entry['phase'] == 'error') {
         return 'Replacement failed; check selected media and reopen camera';
@@ -102,7 +105,10 @@ class _TargetAppScreenState extends State<TargetAppScreen> {
       if (entry['phase'] == 'loaded') {
         return 'Relocation hook loaded; no active feed confirmed';
       }
-      if (entry['phase'] == 'preview' || entry['phase'] == 'capture') {
+      if (entry['phase'] == 'preview' ||
+          entry['phase'] == 'capture' ||
+          entry['phase'] == 'preview2' ||
+          entry['phase'] == 'capture2') {
         return 'Previous session received virtual frames; no current feed confirmed';
       }
     }
@@ -198,7 +204,7 @@ class _TargetAppScreenState extends State<TargetAppScreen> {
           ),
           const SizedBox(height: 12),
           const Text(
-            'Select authorized Camera1 test apps here and also scope them to the Relocation module in the same guest framework. Reopen the target camera after enabling. Camera2/CameraX are unsupported; social/OEM app compatibility is not guaranteed.',
+            'Select authorized targets here and also scope the same packages to Relocation in the guest framework. Camera1 is the default. Enable experimental Camera2 compatibility in Virtual Camera to test Android 9 preview/JPEG/YUV paths. CameraX support depends on its output path. Reopen the target after setup or disabling. Social/OEM app compatibility is not guaranteed.',
           ),
           const SizedBox(height: 16),
           if (_busy) const LinearProgressIndicator(),

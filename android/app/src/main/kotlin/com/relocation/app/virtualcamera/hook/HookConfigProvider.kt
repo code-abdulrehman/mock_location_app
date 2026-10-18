@@ -34,6 +34,7 @@ class HookConfigProvider : ContentProvider() {
                     putBoolean("video", sourcePrefs.getBoolean("video", false))
                     putBoolean("loop", settings.getBoolean("loop", true))
                     putBoolean("mirror", settings.getBoolean("mirror", false))
+                    putBoolean("camera2", settings.getBoolean("camera2", false))
                     putInt("rotation", settings.getInt("rotation", 0))
                     putString("sourceId", source.orEmpty())
                     putLong("revision", settings.getLong("revision", 0))
@@ -41,12 +42,12 @@ class HookConfigProvider : ContentProvider() {
             }
             "report" -> {
                 val phase = extras?.getString("phase") ?: "error"
-                if (phase !in setOf("loaded", "preview", "capture", "closed", "error", "unsupported")) {
+                if (phase !in setOf("loaded", "preview", "capture", "preview2", "capture2", "closed", "error", "unsupported")) {
                     throw IllegalArgumentException("Invalid phase")
                 }
                 // No user media, filesystem paths or arbitrary exception text are accepted.
                 settings.edit().putString("phase.$target", phase)
-                    .putInt("engine.$target", extras?.getInt("engine", 0)?.takeIf { it in 0..4 } ?: 0)
+                    .putInt("engine.$target", extras?.getInt("engine", 0)?.takeIf { it in 0..5 } ?: 0)
                     .putLong("seen.$target", SystemClock.elapsedRealtime()).apply()
                 Bundle.EMPTY
             }
@@ -89,10 +90,11 @@ class HookConfigProvider : ContentProvider() {
         fun store(context: Context) = context.getSharedPreferences("camera_hook", 0)
         fun authorized(owned: Set<String>, requested: String?, selected: Set<String>, owner: String) =
             requested != null && requested in owned && (requested == owner || requested in selected)
-        fun configure(context: Context, enabled: Boolean, loop: Boolean, mirror: Boolean, rotation: Int) {
+        fun configure(context: Context, enabled: Boolean, loop: Boolean, mirror: Boolean, rotation: Int, camera2: Boolean = false) {
             val prefs = store(context)
             check(prefs.edit().putBoolean("enabled", enabled).putBoolean("loop", loop)
                 .putBoolean("mirror", mirror).putInt("rotation", rotation)
+                .putBoolean("camera2", camera2)
                 .putLong("revision", prefs.getLong("revision", 0) + 1).commit())
         }
         fun targets(context: Context, targets: Set<String>) {
@@ -116,17 +118,20 @@ class HookConfigProvider : ContentProvider() {
                     "captureWallTime" to prefs.getLong("captureWallTime.$pkg", 0),
                     "callbackClass" to prefs.getString("callbackClass.$pkg", "unreported").orEmpty(),
                     "captureStage" to if (captureAge >= 0) prefs.getString("capture.$pkg", "none")!! else "none",
-                    "active" to (prefs.getBoolean("enabled", false) && recent && phase in setOf("preview", "capture")))
+                    "active" to (prefs.getBoolean("enabled", false) && recent && phase in setOf("preview", "capture", "preview2", "capture2")))
             }
             val loaded = ModuleProbe.active() || states.values.any { it["recent"] == true }
             return mapOf("hookFrameworkActive" to loaded,
+                "hookCamera2Enabled" to prefs.getBoolean("camera2", false),
+                "Camera2 compatibility" to if (android.os.Build.VERSION.SDK_INT != 28) "Experimental backend currently limited to Android 9/API 28" else if (prefs.getBoolean("camera2", false)) "Experimental standard preview + JPEG/YUV planes; verify each selected app. Recording/RAW/private buffers unsupported." else "Disabled; enable experimental Camera2 compatibility explicitly",
                 "hookFeedActive" to states.any { (pkg, state) -> pkg != context.packageName && state["active"] == true },
+                "hookCamera2FeedActive" to states.any { (pkg, state) -> pkg != context.packageName && state["active"] == true && state["phase"] in setOf("preview2", "capture2") },
                 "hookInternalFeedActive" to (states[context.packageName]?.get("active") == true),
                 "hookTargets" to states,
-                "Camera1 capture diagnostics" to states.entries.joinToString("\n") { (pkg, state) ->
+                "Camera capture diagnostics" to states.entries.joinToString("\n") { (pkg, state) ->
                     "$pkg: engine=${state["engine"]}; count=${state["captureCount"]}; stage=${state["captureStage"]}; eventMs=${state["captureWallTime"]}; callback=${state["callbackClass"]}"
                 },
-                "Relocation module" to if (loaded) "Loaded; Camera1 preview/JPEG only. Camera2/CameraX unsupported." else "Not active in this process. Enable Relocation in a compatible guest framework and select target scope.")
+                "Relocation module" to if (loaded) "Loaded; Camera1 preview/JPEG. Optional Android 9 Camera2 compatibility requires per-app testing." else "Not active in this process. Enable Relocation in a compatible guest framework and select target scope.")
         }
     }
 }

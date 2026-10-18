@@ -337,7 +337,7 @@ class _VirtualCameraScreenState extends State<VirtualCameraScreen>
                       ),
                       DropdownMenuItem(
                         value: CameraBackend.lsposed,
-                        child: Text('Relocation module · Camera1'),
+                        child: Text('Relocation module'),
                       ),
                       DropdownMenuItem(
                         value: CameraBackend.internal,
@@ -349,6 +349,17 @@ class _VirtualCameraScreenState extends State<VirtualCameraScreen>
                         : (value) => c.configure(method: value),
                   ),
                   Text(c.backendExplanation),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Camera2 / CameraX compatibility'),
+                    subtitle: const Text(
+                      'Experimental · Android 9 guest with active Relocation module. Standard preview and JPEG/YUV paths only. Test each selected app.',
+                    ),
+                    value: c.camera2,
+                    onChanged: c.busy
+                        ? null
+                        : (value) => c.configure(camera2Compatibility: value),
+                  ),
                   const ExpansionTile(
                     tilePadding: EdgeInsets.zero,
                     title: Text('Use in other camera apps'),
@@ -356,7 +367,7 @@ class _VirtualCameraScreenState extends State<VirtualCameraScreen>
                       Padding(
                         padding: EdgeInsets.only(bottom: 12),
                         child: Text(
-                          'Android native cameras require an authorized virtual-device context. Android 9 can instead use the embedded Relocation Camera1 module through an already-installed compatible guest framework. Enable Relocation in that framework, scope only authorized targets, select them here, then reopen the camera. No separate VCAM app is used. Camera2/CameraX and video recording are unsupported by this module. LSPatch injection is not implemented.',
+                          'Android native cameras require an authorized virtual-device context. In an Android 9 guest, enable this Relocation APK in a compatible framework and scope only authorized targets. Select those same packages here. Camera1 is the default; enable the experimental Camera2 switch to test standard preview/JPEG/YUV consumers, including compatible CameraX paths. Reopen the target after setup or disabling. RAW, protected/private buffers, reprocessing, high-speed sessions and recording are unsupported. No separate VCAM app is used. LSPatch injection is not implemented.',
                         ),
                       ),
                     ],
@@ -372,12 +383,26 @@ class _VirtualCameraScreenState extends State<VirtualCameraScreen>
                     icon: const Icon(Icons.camera_outlined),
                     label: const Text('Test Relocation Camera1 module'),
                   ),
+                  if (c.camera2)
+                    OutlinedButton.icon(
+                      onPressed: c.busy || !c.enabled || c.media == null
+                          ? null
+                          : () => c.run(() async {
+                              await virtualCameraChannel.invokeMethod<void>(
+                                'testCamera2Hook',
+                              );
+                            }),
+                      icon: const Icon(Icons.camera),
+                      label: const Text(
+                        'Test Camera2 preview / capture / save',
+                      ),
+                    ),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.apps),
                     title: const Text('Target Applications'),
                     subtitle: const Text(
-                      'Select Camera1 targets; framework scope and a recent hook handshake are required.',
+                      'Selected packages also need framework scope. Verify each camera API and saved output.',
                     ),
                     onTap: () async {
                       await Navigator.of(context).push(

@@ -110,7 +110,8 @@ class VirtualCameraBridge(private val activity: Activity) {
             "configureHook" -> {
                 com.relocation.app.virtualcamera.hook.HookConfigProvider.configure(activity,
                     call.argument<Boolean>("enabled") == true, call.argument<Boolean>("loop") != false,
-                    call.argument<Boolean>("mirror") == true, call.argument<Number>("rotation")?.toInt() ?: 0)
+                    call.argument<Boolean>("mirror") == true, call.argument<Number>("rotation")?.toInt() ?: 0,
+                    call.argument<Boolean>("camera2") == true)
                 result.success(null)
             }
             "setHookTargets" -> {
@@ -121,6 +122,10 @@ class VirtualCameraBridge(private val activity: Activity) {
             "hookStatus" -> result.success(com.relocation.app.virtualcamera.hook.HookConfigProvider.status(activity))
             "testHook" -> {
                 activity.startActivity(Intent(activity, com.relocation.app.virtualcamera.hook.Camera1TestActivity::class.java))
+                result.success(null)
+            }
+            "testCamera2Hook" -> {
+                activity.startActivity(Intent(activity, com.relocation.app.virtualcamera.hook.Camera2TestActivity::class.java))
                 result.success(null)
             }
             "targetApps" -> background(result) { TargetAppCatalog(activity).list() }

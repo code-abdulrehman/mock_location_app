@@ -265,6 +265,45 @@ void main() {
       c.dispose();
     },
   );
+  test('Camera2 opt-in persists independently and synchronizes native scope settings', () async {
+    final first = VirtualCameraController();
+    await first.load();
+    expect(first.camera2, false);
+    await first.configure(camera2Compatibility: true);
+    expect(first.enabled, false);
+    final sync = calls.lastWhere((call) => call.method == 'configureHook');
+    expect((sync.arguments as Map)['camera2'], true);
+    expect((sync.arguments as Map)['enabled'], false);
+    final restored = VirtualCameraController();
+    await restored.load();
+    expect(restored.camera2, true);
+    expect(restored.enabled, false);
+    await restored.configure(camera2Compatibility: false);
+    expect(
+      (await SharedPreferences.getInstance()).getBool('vc.camera2'),
+      false,
+    );
+    first.dispose();
+    restored.dispose();
+  });
+  test('Camera2 opt-in alone cannot claim active replacement', () async {
+    final c = VirtualCameraController()
+      ..media = {'path': '/private/source', 'video': false}
+      ..enabled = true
+      ..camera2 = true
+      ..diagnostics = {'hookFrameworkActive': true, 'hookCamera2Enabled': true};
+    expect(c.status, contains('waiting for a scoped compatible target'));
+    expect(c.status, isNot(contains('Virtual Camera Active')));
+    c.diagnostics = {
+      'hookFrameworkActive': true,
+      'hookFeedActive': true,
+      'hookCamera2FeedActive': true,
+    };
+    expect(c.status, 'Virtual Camera Active — experimental Camera2 path');
+    c.enabled = false;
+    expect(c.status, 'Virtual Camera Disabled');
+    c.dispose();
+  });
   test('background diagnostics do not disable media controls or duplicate requests', () async {
     source = {'path': '/private/image', 'video': false};
     final c = VirtualCameraController();
