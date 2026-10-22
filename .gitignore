@@ -49,3 +49,6 @@ app.*.map.json
 
 # Kotlin local build sessions
 /android/.kotlin/
+
+# Large Android APK artifacts (serve zipped bundles instead)
+web_page/assets/*.apk

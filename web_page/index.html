@@ -1,0 +1,924 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relocation — mock location &amp; virtual camera for Android testing</title>
+<meta name="description" content="Relocation is a Flutter + native Kotlin test rig for mock locations and camera behaviour on an Android device you own or control. Free maps, no API key, Android 8.0+.">
+<meta name="theme-color" content="#7C3AED">
+<meta property="og:title" content="Relocation — mock location &amp; virtual camera for Android testing">
+<meta property="og:description" content="Fake the location, keep the test real. A developer test rig for mock GPS and camera behaviour on Android.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="assets/relocation.png">
+<link rel="icon" href="assets/relocation.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@1,6..72,400;1,6..72,500&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Tomorrow:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,100;1,200;1,300;1,400;1,500;1,600;1,700;1,800;1,900&display=swap" rel="stylesheet">
+</head>
+
+<body id="top">
+
+<div class="progress" id="progress" aria-hidden="true"><span id="progress-bar"></span></div>
+
+<!-- ============================ HEADER ============================ -->
+<header class="site-header" id="site-header">
+  <div class="shell header-inner">
+    <a class="brand" href="#top" aria-label="Relocation home">
+      <span class="brand-mark" aria-hidden="true">
+        <img src="assets/relocation.svg" alt="" width="28" height="28">
+      </span>
+      <span class="brand-name">Relocation</span>
+    </a>
+
+    <nav class="site-nav" id="site-nav" aria-label="Primary">
+      <a href="#features">Features</a>
+      <a href="#download">Downloads</a>
+      <a href="#app">The app</a>
+      <a href="#virtual-master">Virtual Master</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+
+    <div class="header-actions">
+      <a class="btn btn-primary btn-sm" href="assets/relocation.apk.zip" download>Download APK (.zip)</a>
+      <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" aria-label="Open menu">
+        <span></span><span></span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main>
+
+<!-- ============================ HERO ============================ -->
+<section class="hero">
+  <div class="shell hero-grid">
+
+    <div class="hero-copy">
+      <p class="eyebrow rise">mock location &amp; virtual camera</p>
+
+      <h1 class="rise">
+        Fake the fix.<br>
+        Keep <em>the test</em> real.
+      </h1>
+
+      <p class="lead rise">
+        Relocation is a developer test rig: a single Flutter shell over a native
+        Kotlin mock-location service, plus a virtual camera that feeds your own
+        app. Free maps, no API key, and nothing hidden behind a service you rent.
+      </p>
+
+      <div class="hero-actions rise">
+        <a class="btn btn-primary" href="assets/relocation.apk.zip" download>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0 4.5-4.5M12 15l-4.5-4.5M5 19h14" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          Download APK (.zip)
+        </a>
+        <a class="btn btn-ghost" href="assets/download_all.zip" download>Download all (.zip)</a>
+      </div>
+
+      <p class="hero-meta rise">
+        Android 8.0+ · min SDK 26
+      </p>
+    </div>
+
+    <!-- animated product mock -->
+    <div class="mock-wrap rise" data-tabs="hero" data-autoplay="6000">
+      <div class="mock">
+        <div class="mock-top">
+          <span class="mock-time">9:41:02</span>
+          <span class="mock-signal" role="img" aria-label="Connection"><i></i><i></i><i></i><i></i></span>
+        </div>
+
+        <div class="mock-head">
+          <span class="mock-title">Relocation</span>
+          <span class="mock-chip">MOCK · 1 Hz</span>
+        </div>
+
+        <div class="tab-list mock-tabs" role="tablist" aria-label="Relocation screens">
+          <button class="tab is-active" role="tab" aria-selected="true" aria-controls="m-map" id="m-tab-map" type="button">Map</button>
+          <button class="tab" role="tab" aria-selected="false" aria-controls="m-camv" id="m-tab-camv" type="button">Virtual Camera</button>
+          <button class="tab" role="tab" aria-selected="false" aria-controls="m-cam" id="m-tab-cam" type="button">Cam</button>
+          <button class="tab" role="tab" aria-selected="false" aria-controls="m-set" id="m-tab-set" type="button">Settings</button>
+        </div>
+
+        <div class="mock-stage">
+          <!-- MAP -->
+          <div class="tab-panel mock-panel is-active" role="tabpanel" id="m-map" aria-labelledby="m-tab-map">
+            <svg class="map-svg" viewBox="0 0 320 200" aria-hidden="true">
+              <defs>
+                <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse">
+                  <path d="M26 0H0V26" fill="none" stroke="#E7E3DA" stroke-width="1"/>
+                </pattern>
+                <g id="car-icon">
+                  <rect x="-9" y="-5.5" width="18" height="11" rx="3.2" fill="#7C3AED"/>
+                  <rect x="-5.5" y="-4" width="9" height="8" rx="1.6" fill="#EDE3FF" opacity=".9"/>
+                  <circle cx="-5.5" cy="5.5" r="2.2" fill="#14131A"/>
+                  <circle cx="5.5" cy="5.5" r="2.2" fill="#14131A"/>
+                  <rect x="7.2" y="-2.2" width="2.6" height="4.4" rx="1.1" fill="#FFF"/>
+                </g>
+              </defs>
+              <!-- <rect width="320" height="200" fill="#F7F5F0"/> -->
+              <rect width="320" height="200" fill="url(#grid)"/>
+              <path d="M-10 150 C 70 140, 110 96, 170 96 S 268 60, 340 44" fill="none" stroke="#CFC9BC" stroke-width="9" stroke-linecap="round"/>
+              <path d="M-10 150 C 70 140, 110 96, 170 96 S 268 60, 340 44" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+              <path d="M40 -10 C 56 60, 120 130, 300 176" fill="none" stroke="#DDD8CD" stroke-width="7" stroke-linecap="round"/>
+              <path d="M-10 60 L 340 60" fill="none" stroke="#E2DED4" stroke-width="4"/>
+              <path id="route" d="M24 158 C 80 150, 112 98, 170 96 S 262 66, 300 52" fill="none" stroke="#7C3AED" stroke-width="3.2" stroke-linecap="round"/>
+              <use href="#car-icon">
+                <animateMotion dur="6s" repeatCount="indefinite" rotate="auto" keyPoints="0;1" keyTimes="0;1" calcMode="linear">
+                  <mpath href="#route"/>
+                </animateMotion>
+              </use>
+              <circle cx="24" cy="158" r="16" fill="#7C3AED" opacity="0.12"/>
+              <circle cx="24" cy="158" r="6" fill="#7C3AED" stroke="#fff" stroke-width="2"/>
+              <circle cx="300" cy="52" r="7" fill="#16151B" stroke="#fff" stroke-width="2"/>
+            </svg>
+            <div class="mock-caption">
+              <span>Vehicle · <strong>Car</strong></span>
+              <span>31.7295° N, 74.4163° E</span>
+            </div>
+          </div>
+
+          <!-- VIRTUAL CAMERA -->
+          <div class="tab-panel mock-panel" role="tabpanel" id="m-camv" aria-labelledby="m-tab-camv" hidden>
+            <div class="split-pane">
+              <figure class="pane">
+                <svg class="pane-art" viewBox="0 0 160 130" aria-hidden="true">
+                  <rect width="160" height="130" fill="#87A0B8"/>
+                  <rect y="78" width="160" height="52" fill="#6B7B8C"/>
+                  <rect y="74" width="160" height="6" fill="#93A6B5"/>
+                  <polygon points="12,78 22,44 46,44 56,78" fill="#A8B6C4"/>
+                  <polygon points="16,78 24,50 44,50 52,78" fill="#C4CED8"/>
+                  <rect x="64" y="36" width="52" height="42" fill="#B7A996"/>
+                  <rect x="70" y="42" width="12" height="12" fill="#8E8274"/>
+                  <rect x="94" y="42" width="12" height="12" fill="#8E8274"/>
+                  <rect x="80" y="62" width="14" height="16" fill="#6F6558"/>
+                  <rect x="124" y="20" width="4" height="58" fill="#5C6773"/>
+                  <path d="M120 24 Q126 14 132 24" stroke="#4E5A66" stroke-width="3" fill="none"/>
+                  <circle cx="130" cy="26" r="5" fill="#F0E6C8" opacity=".9"/>
+                  <path d="M0 104 H160" stroke="#A7B4C0" stroke-width="2" stroke-dasharray="10 9"/>
+                  <rect x="18" y="86" width="30" height="12" rx="3" fill="#3E4A57"/>
+                  <circle cx="25" cy="99" r="3.4" fill="#232A31"/>
+                  <circle cx="41" cy="99" r="3.4" fill="#232A31"/>
+                </svg>
+                <figcaption>Real source</figcaption>
+              </figure>
+              <figure class="pane pane-mock">
+                <svg class="pane-art" viewBox="0 0 160 130" aria-hidden="true">
+                  <rect width="160" height="130" fill="#87A0B8"/>
+                  <rect y="78" width="160" height="52" fill="#6B7B8C"/>
+                  <rect y="74" width="160" height="6" fill="#93A6B5"/>
+                  <polygon points="12,78 22,44 46,44 56,78" fill="#A8B6C4"/>
+                  <polygon points="16,78 24,50 44,50 52,78" fill="#C4CED8"/>
+                  <rect x="64" y="36" width="52" height="42" fill="#B7A996"/>
+                  <rect x="70" y="42" width="12" height="12" fill="#8E8274"/>
+                  <rect x="94" y="42" width="12" height="12" fill="#8E8274"/>
+                  <rect x="80" y="62" width="14" height="16" fill="#6F6558"/>
+                  <rect x="124" y="20" width="4" height="58" fill="#5C6773"/>
+                  <path d="M120 24 Q126 14 132 24" stroke="#4E5A66" stroke-width="3" fill="none"/>
+                  <circle cx="130" cy="26" r="5" fill="#F0E6C8" opacity=".9"/>
+                  <path d="M0 104 H160" stroke="#A7B4C0" stroke-width="2" stroke-dasharray="10 9"/>
+                  <rect x="18" y="86" width="30" height="12" rx="3" fill="#3E4A57"/>
+                  <circle cx="25" cy="99" r="3.4" fill="#232A31"/>
+                  <circle cx="41" cy="99" r="3.4" fill="#232A31"/>
+                  <rect width="160" height="130" fill="#7C3AED" opacity=".07"/>
+                  <g transform="translate(80 62)">
+                    <circle r="26" fill="none" stroke="#7C3AED" stroke-width="1.6" opacity=".8"/>
+                    <path d="M-34 0 H-8 M8 0 H34 M0 -34 V-8 M0 8 V34" stroke="#7C3AED" stroke-width="1.6" opacity=".8"/>
+                    <circle r="3.4" fill="#7C3AED"/>
+                  </g>
+                  <g transform="translate(12 10)" font-family="ui-monospace, monospace" font-size="7.5" fill="#7C3AED">
+                    <text x="0" y="0">REC · MOCK</text>
+                  </g>
+                  <rect x="6" y="6" width="148" height="118" fill="none" stroke="#7C3AED" stroke-width="1.4" opacity=".55" rx="3"/>
+                </svg>
+                <figcaption>Mock output</figcaption>
+              </figure>
+            </div>
+            <div class="mock-caption">
+              <span>Source · <strong>delivery_loop.mp4</strong></span>
+              <span>mirror · loop · 1080p</span>
+            </div>
+          </div>
+
+          <!-- CAM -->
+          <div class="tab-panel mock-panel" role="tabpanel" id="m-cam" aria-labelledby="m-tab-cam" hidden>
+            <div class="split-pane">
+              <figure class="pane">
+                <svg class="pane-art" viewBox="0 0 160 130" aria-hidden="true">
+                  <rect width="160" height="130" fill="#9FB8A8"/>
+                  <rect y="82" width="160" height="48" fill="#7E9484"/>
+                  <path d="M0 82 Q40 66 80 78 T160 74 V82 Z" fill="#B6C9B8"/>
+                  <rect x="20" y="40" width="36" height="42" fill="#C9BBA6"/>
+                  <rect x="26" y="46" width="10" height="10" fill="#8F8171"/>
+                  <rect x="40" y="46" width="10" height="10" fill="#8F8171"/>
+                  <rect x="33" y="66" width="12" height="16" fill="#7A6E5E"/>
+                  <circle cx="122" cy="30" r="14" fill="#EFE6C2" opacity=".95"/>
+                  <circle cx="122" cy="30" r="20" fill="#EFE6C2" opacity=".25"/>
+                  <path d="M86 82 C96 64 118 58 138 60" stroke="#6D8070" stroke-width="3.5" fill="none" stroke-linecap="round"/>
+                  <ellipse cx="70" cy="100" rx="22" ry="8" fill="#6D8070" opacity=".5"/>
+                  <rect x="52" y="86" width="36" height="16" rx="4" fill="#4A5D6A"/>
+                  <rect x="58" y="88" width="14" height="8" rx="2" fill="#C9D4DC"/>
+                  <circle cx="60" cy="103" r="4" fill="#2A333B"/>
+                  <circle cx="80" cy="103" r="4" fill="#2A333B"/>
+                </svg>
+                <figcaption>Real capture</figcaption>
+              </figure>
+              <figure class="pane pane-mock">
+                <svg class="pane-art" viewBox="0 0 160 130" aria-hidden="true">
+                  <rect width="160" height="130" fill="#9FB8A8"/>
+                  <rect y="82" width="160" height="48" fill="#7E9484"/>
+                  <path d="M0 82 Q40 66 80 78 T160 74 V82 Z" fill="#B6C9B8"/>
+                  <rect x="20" y="40" width="36" height="42" fill="#C9BBA6"/>
+                  <rect x="26" y="46" width="10" height="10" fill="#8F8171"/>
+                  <rect x="40" y="46" width="10" height="10" fill="#8F8171"/>
+                  <rect x="33" y="66" width="12" height="16" fill="#7A6E5E"/>
+                  <circle cx="122" cy="30" r="14" fill="#EFE6C2" opacity=".95"/>
+                  <circle cx="122" cy="30" r="20" fill="#EFE6C2" opacity=".25"/>
+                  <path d="M86 82 C96 64 118 58 138 60" stroke="#6D8070" stroke-width="3.5" fill="none" stroke-linecap="round"/>
+                  <ellipse cx="70" cy="100" rx="22" ry="8" fill="#6D8070" opacity=".5"/>
+                  <rect x="52" y="86" width="36" height="16" rx="4" fill="#4A5D6A"/>
+                  <rect x="58" y="88" width="14" height="8" rx="2" fill="#C9D4DC"/>
+                  <circle cx="60" cy="103" r="4" fill="#2A333B"/>
+                  <circle cx="80" cy="103" r="4" fill="#2A333B"/>
+                  <g font-family="ui-monospace, monospace">
+                    <rect x="6" y="6" width="74" height="15" rx="2" fill="#14131A" opacity=".72"/>
+                    <text x="12" y="17" font-size="8.5" fill="#EDE3FF">31.7295°N 74.4163°E</text>
+                    <rect x="6" y="108" width="88" height="15" rx="2" fill="#14131A" opacity=".72"/>
+                    <text x="12" y="119" font-size="8.5" fill="#EDE3FF">2026-10-22 · MOCK</text>
+                  </g>
+                  <rect x="120" y="8" width="34" height="14" rx="7" fill="#7C3AED"/>
+                  <text x="127" y="18" font-family="ui-monospace, monospace" font-size="8" fill="#FFF">MOCK</text>
+                </svg>
+                <figcaption>GPS-stamped</figcaption>
+              </figure>
+            </div>
+            <div class="mock-caption">
+              <span>Capture · <strong>GPS stamp</strong></span>
+              <span>Pictures/Relocation</span>
+            </div>
+          </div>
+
+          <!-- SETTINGS -->
+          <div class="tab-panel mock-panel" role="tabpanel" id="m-set" aria-labelledby="m-tab-set" hidden>
+            <ul class="mock-list">
+              <li><span>Publish interval</span><b>1000 ms</b></li>
+              <li><span>Target speed</span><b>48 km/h</b></li>
+              <li><span>Map style</span><b>liberty</b></li>
+              <li class="mock-on"><span>Camera follow</span><i class="sw"></i></li>
+            </ul>
+            <div class="mock-caption">
+              <span>MethodChannel · <strong>location</strong></span>
+              <span>typed errors only</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<!-- ============================ WHAT IT DOES ============================ -->
+<section class="section" id="features">
+  <div class="shell">
+    <header class="sec-head reveal">
+      <span class="sec-index">01</span>
+      <div>
+        <h2>A rig you own,<br><em>not a service you rent.</em></h2>
+        <p class="sec-lead">
+          Every part of the stack is inspectable: an open map style, a documented
+          native service, and errors that come back as error codes.
+        </p>
+      </div>
+    </header>
+
+    <div class="grid-3 grid-border reveal">
+      <article class="cell">
+        <span class="cell-index">01</span>
+        <h3>Road-constrained GPS</h3>
+        <p>Pick a point or a route on OpenFreeMap. A* routing keeps the vehicle on roads, and the native service publishes a mock fix every 500–10000&nbsp;ms.</p>
+      </article>
+      <article class="cell">
+        <span class="cell-index">02</span>
+        <h3>App-private virtual camera</h3>
+        <p>A bundled Camera1 module feeds a virtual stream to the app under test. It is scoped through LSPosed only where you choose to enable it.</p>
+      </article>
+      <article class="cell">
+        <span class="cell-index">03</span>
+        <h3>Four tabs, one channel</h3>
+        <p>Map, Virtual Camera, Cam and Settings. The Flutter UI never talks to Android directly — everything crosses a <code>MethodChannel</code>.</p>
+      </article>
+    </div>
+
+    <div class="grid-3 grid-border grid-tight reveal">
+      <article class="cell cell-quiet">
+        <h3>No map API key</h3>
+        <p>OpenFreeMap styles — liberty, positon, dark — ship without a key, an account or usage limits.</p>
+      </article>
+      <article class="cell cell-quiet">
+        <h3>Typed errors</h3>
+        <p><code>PERMISSION_DENIED</code>, <code>MOCK_APP_NOT_SELECTED</code> and <code>LOCATION_UNAVAILABLE</code> are real codes, not toast text.</p>
+      </article>
+      <article class="cell cell-quiet">
+        <h3>Root optional</h3>
+        <p>The core mock-location flow needs no root at all. Root lives inside a guest, only for the camera hook.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ DOWNLOADS ============================ -->
+<section class="section section-tight" id="download">
+  <div class="shell">
+    <header class="sec-head reveal">
+      <span class="sec-index">02</span>
+      <div>
+        <h2>Everything you need,<br><em>four direct links.</em></h2>
+        <p class="sec-lead">
+          The test rig itself, plus the three components used to build the verified
+          guest environment described below.
+        </p>
+      </div>
+    </header>
+
+    <div class="dl-grid reveal">
+      <a class="dl dl-own" href="assets/relocation.apk.zip" download>
+        <span class="dl-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M12 3v10m0 0 4-4m-4 4-4-4M5 17v2a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+        <span class="dl-body">
+          <span class="dl-name">Relocation</span>
+          <span class="dl-desc">The test rig — mock GPS, virtual camera, GPS-stamped capture.</span>
+          <span class="dl-meta">release build · Android 8.0+ · min SDK 26</span>
+        </span>
+        <span class="dl-cta">Download APK (.zip)
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m0 0-5-5m5 5-5 5" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+      </a>
+
+      <a class="dl" href="https://play.google.com/store/apps/details?id=com.clone.android.dual.space">
+        <span class="dl-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="12" height="15" rx="2.5" fill="none" stroke-width="1.6"/><path d="M9 8.5h12a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5H9" fill="none" stroke-width="1.6" stroke-linejoin="round"/></svg>
+        </span>
+        <span class="dl-body">
+          <span class="dl-name">Virtual Master</span>
+          <span class="dl-desc">Android clone that hosts the guest where root runs.</span>
+          <span class="dl-meta">Play Store · 3.2.85 verified</span>
+        </span>
+        <span class="dl-cta">Open page
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m0 0-5-5m5 5-5 5" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+      </a>
+
+      <a class="dl dl-own" href="assets/LSPosed-v1.9.2-zygisk.zip" download>
+        <span class="dl-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M12 3 4.5 6.5v5c0 4.4 3.1 8.4 7.5 9.5 4.4-1.1 7.5-5.1 7.5-9.5v-5L12 3Z" fill="none" stroke-width="1.6" stroke-linejoin="round"/><path d="m8.8 12 2.3 2.3 4.1-4.4" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+        <span class="dl-body">
+          <span class="dl-name">LSPosed</span>
+          <span class="dl-desc">Zygisk module that scopes the camera hook per app.</span>
+          <span class="dl-meta">bundled · v1.9.2</span>
+        </span>
+        <span class="dl-cta">Download
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m0 0-5-5m5 5-5 5" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+      </a>
+
+      <a class="dl dl-own" href="assets/Magisk.apk" download>
+        <span class="dl-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M12 3.5c2.6 2.4 5.8 3.4 8.5 3.6.3 6.4-2.6 11.2-8.5 13.4C6.1 18.3 3.2 13.5 3.5 7.1 6.2 6.9 9.4 5.9 12 3.5Z" fill="none" stroke-width="1.6" stroke-linejoin="round"/><path d="M8.4 7.4v5.2a3.6 3.6 0 0 0 7.2 0V7.4" fill="none" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </span>
+        <span class="dl-body">
+          <span class="dl-name">Magisk</span>
+          <span class="dl-desc">Root runtime and Zygisk, installed inside the guest.</span>
+          <span class="dl-meta">bundled · v30.7</span>
+        </span>
+        <span class="dl-cta">Download
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m0 0-5-5m5 5-5 5" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+      </a>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ THE APP ============================ -->
+<section class="section" id="app">
+  <div class="shell">
+    <header class="sec-head reveal">
+      <span class="sec-index">03</span>
+      <div>
+        <h2>Four tabs,<br><em>one native service.</em></h2>
+        <p class="sec-lead">
+          A single Flutter shell over a native Kotlin mock-location service. The UI
+          never talks to Android directly — everything crosses a
+          <code>MethodChannel</code> that returns typed errors.
+        </p>
+      </div>
+    </header>
+
+    <div class="tabs reveal" data-tabs="app" data-autoplay="6000">
+      <div class="tab-list tab-list-lg" role="tablist" aria-label="Relocation tabs">
+        <button class="tab is-active" role="tab" aria-selected="true" aria-controls="panel-map" id="tab-map" type="button">Map</button>
+        <button class="tab" role="tab" aria-selected="false" aria-controls="panel-camera" id="tab-camera" type="button">Virtual Camera</button>
+        <button class="tab" role="tab" aria-selected="false" aria-controls="panel-cam" id="tab-cam" type="button">Cam</button>
+        <button class="tab" role="tab" aria-selected="false" aria-controls="panel-settings" id="tab-settings" type="button">Settings</button>
+      </div>
+
+      <div class="tab-panel is-active" role="tabpanel" id="panel-map" aria-labelledby="tab-map">
+        <div class="panel-copy">
+          <h3>Interactive 3D map &amp; GPS movement</h3>
+          <p>The default screen. The camera centres on the real device fix, the vehicle marker sits on it, and a running session publishes a mock fix every 500–10000&nbsp;ms (1&nbsp;s by default).</p>
+          <ul class="checks">
+            <li>Five vehicles with per-vehicle speed limits and acceleration</li>
+            <li>Hold LEFT/RIGHT and FWD/BACK; the first press auto-starts the session</li>
+            <li>Destination by long-press, tap in pick-on-map mode, or typed lat/lon with <code>-90..90</code> / <code>-180..180</code> validation</li>
+            <li>Camera follow with auto bearing; <strong>Recenter</strong> re-fetches the fix and re-centres</li>
+            <li>Reset location in Settings snaps back to the real fix</li>
+          </ul>
+        </div>
+        <aside class="panel-aside">
+          <h4>Native service</h4>
+          <p><code>MockLocationManager</code> wraps <code>addTestProvider</code>, <code>setTestProviderEnabled</code>, <code>setTestProviderLocation</code> and <code>removeTestProvider</code>.</p>
+          <p>A foreground service with <code>foregroundServiceType="location"</code> keeps publishing while the app is backgrounded, with a persistent low-importance notification.</p>
+          <p class="note">The <code>gps</code> test provider is overridden while mocking, so every app on the device receives the injected coordinates and Android shows its standard mock-location indicator.</p>
+        </aside>
+      </div>
+
+      <div class="tab-panel" role="tabpanel" id="panel-camera" aria-labelledby="tab-camera" hidden>
+        <div class="panel-copy">
+          <h3>Virtual camera simulator</h3>
+          <p>Select an image or video, switch the source on, then capture a simulated photo. The internal simulator needs no root and no LSPatch.</p>
+          <ul class="checks">
+            <li>App-private media selection — the original file is never modified</li>
+            <li>Loop video, mirror source, rotation correction, capture timestamp</li>
+            <li>“Capture simulated photo” produces a JPEG labelled <em>simulated</em>, saved to <code>Pictures/Relocation</code></li>
+            <li>“Share capture” hands the generated file to any app you choose</li>
+            <li>Target Applications list plus a Camera1 module test button</li>
+          </ul>
+        </div>
+        <aside class="panel-aside">
+          <h4>Honest limits</h4>
+          <p>This build does <strong>not</strong> replace the camera feed of other apps on a standard non-rooted phone. External integration needs separate, compatible interception work.</p>
+          <p>Video recording and MP4 export are not implemented, and the LSPatch injection backend is not implemented either.</p>
+        </aside>
+      </div>
+
+      <div class="tab-panel" role="tabpanel" id="panel-cam" aria-labelledby="tab-cam" hidden>
+        <div class="panel-copy">
+          <h3>Cam — physical camera with a GPS stamp</h3>
+          <p>The original mock-location and GPS-stamp camera path. Capture from the device camera with position and time overlaid, for delivery checks in the field.</p>
+          <ul class="checks">
+            <li>Stamp overlay rendered on the capture, not on the live preview only</li>
+            <li>Mock and real fixes distinguished in the diagnostics panel</li>
+            <li>Last successful internal capture and last error are surfaced in Diagnostics</li>
+          </ul>
+        </div>
+        <aside class="panel-aside">
+          <h4>Automatic detection</h4>
+          <p>Native capability checks prefer official Android support and fall back to the internal simulator when camera creation is unavailable in the current build.</p>
+        </aside>
+      </div>
+
+      <div class="tab-panel" role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" hidden>
+        <div class="panel-copy">
+          <h3>Settings &amp; permissions</h3>
+          <p>Everything that governs a running session, plus a reusable setup guide you can follow without leaving the app.</p>
+          <ul class="checks">
+            <li>Publish interval (500–10000&nbsp;ms) and a bounded target-speed slider</li>
+            <li>Map style, camera follow, arrival notifications and toast toggle</li>
+            <li>Permission management and the same guided setup accordion as onboarding</li>
+            <li>Reset location returns the fix to the real position; a running session re-syncs in place</li>
+          </ul>
+        </div>
+        <aside class="panel-aside">
+          <h4>MethodChannel</h4>
+          <p>Channel <code>com.example.location_override/location</code> exposes <code>getCurrentLocation</code>, <code>startMockLocation</code>, <code>updateMockLocation</code>, <code>stopMockLocation</code>, <code>getMockLocationStatus</code>, <code>isMockLocationAppSelected</code> and <code>openDeveloperSettings</code>.</p>
+        </aside>
+      </div>
+    </div>
+
+    <div class="split-tight reveal">
+      <div class="setup">
+        <div class="setup-head">
+          <h3>Setup in four steps</h3>
+          <p>On a normal, non-rooted phone the core app needs no root at all.</p>
+        </div>
+        <ol class="steps">
+          <li>
+            <span class="step-num">1</span>
+            <div>
+              <h4>Enable Developer Options</h4>
+              <p>Settings → About phone → tap <strong>Build number</strong> seven times, then System → Developer options ON.</p>
+            </div>
+          </li>
+          <li>
+            <span class="step-num">2</span>
+            <div>
+              <h4>Select the mock location app</h4>
+              <p>Developer options → Select mock location app → <strong>Relocation</strong>. The app shows a <em>NOT SELECTED</em> badge and an <em>Open Developer Settings</em> button until this is done.</p>
+            </div>
+          </li>
+          <li>
+            <span class="step-num">3</span>
+            <div>
+              <h4>Grant the permissions</h4>
+              <p>Location, camera, storage on Android 8–9, and notifications on Android 13+. Each step is verified by Android and re-checked by the app.</p>
+            </div>
+          </li>
+          <li>
+            <span class="step-num">4</span>
+            <div>
+              <h4>Exempt battery optimisation</h4>
+              <p>Battery settings → All apps → Relocation → <strong>Don’t optimise</strong>, so the foreground service is not killed while the app is in the background.</p>
+            </div>
+          </li>
+        </ol>
+      </div>
+
+      <div class="dl-actions">
+        <a class="dl-card" href="assets/relocation.apk.zip" download>
+          <span class="dl-name">Relocation</span>
+          <span class="dl-desc">Mock GPS, virtual camera and GPS-stamped capture.</span>
+          <span class="dl-cta">Download APK (.zip)
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0 4.5-4.5M12 15l-4.5-4.5M5 19h14" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+        </a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ VIRTUAL MASTER ============================ -->
+<section class="section" id="virtual-master">
+  <div class="shell">
+    <header class="sec-head reveal">
+      <span class="sec-index">04</span>
+      <div>
+        <h2>Run the whole rig<br><em>inside an Android clone.</em></h2>
+        <p class="sec-lead">
+          Virtual Master gives you a disposable Android 9 guest where you can
+          install a rooted runtime without touching the host phone.
+        </p>
+      </div>
+    </header>
+
+    <div class="vm-grid">
+      <div class="vm-copy reveal">
+        <h3>Host and guest are different worlds</h3>
+        <p>The physical phone is the <strong>host</strong>; the Virtual Master VM is the <strong>guest</strong>. The rules that matter:</p>
+        <ul class="checks">
+          <li>Relocation installed on the host and Relocation imported into the guest are two separate installations</li>
+          <li>Permissions, selected media, target lists and settings are per installation</li>
+          <li>The guest framework only affects processes inside that guest</li>
+          <li>Your target camera app must live in the same guest — a guest Relocation cannot replace the host’s camera app</li>
+          <li>Guest output is not automatically copied to the host Gallery; use the VM’s own export or share</li>
+        </ul>
+
+        <h4 class="sub">Virtual Master APK setup</h4>
+        <ol class="steps steps-compact">
+          <li><span class="step-num">1</span><div><h4>Install the Virtual Master APK</h4><p>Install Virtual Master on the host phone and open it once so it can provision its runtime.</p></div></li>
+          <li><span class="step-num">2</span><div><h4>Create the guest</h4><p>Create an Android 9 / API 28 arm64 guest. The verified configuration is Virtual Master 3.2.85 on an arm64 guest running ROM 1059.</p></div></li>
+          <li><span class="step-num">3</span><div><h4>Import Relocation</h4><p>Use the VM import flow (Import → folder) to install the Relocation APK inside the guest, then complete onboarding <em>inside</em> the guest.</p></div></li>
+          <li><span class="step-num">4</span><div><h4>Import Magisk</h4><p>Import the official Magisk release through Virtual Master’s own import UI. The VM exposes its own bundled Magisk runtime and adds a <strong>Magisk Enabled</strong> toggle in VM Settings.</p></div></li>
+          <li><span class="step-num">5</span><div><h4>Enable Zygisk and restart the VM</h4><p>In the guest: Magisk → Settings → <strong>Zygisk ON</strong>. Then use the VM’s outer <strong>Restart VM</strong> — Restart, Reset, Repair, Restore and Delete VM are different operations.</p></div></li>
+          <li><span class="step-num">6</span><div><h4>Install LSPosed and set its scope</h4><p>Install the LSPosed module from storage, enable Zygisk, then scope it to the camera target app only.</p></div></li>
+        </ol>
+        <p class="note">A manager icon being installed is not proof that the root runtime is active. Confirm <strong>Zygisk: Yes</strong> on the guest Magisk Home screen and check the runtime version in use.</p>
+
+        <div class="dl-actions dl-actions-inline">
+          <a class="dl-card" href="https://play.google.com/store/apps/details?id=com.clone.android.dual.space">
+            <span class="dl-name">Virtual Master</span>
+            <span class="dl-desc">Android 9 / API 28 arm64 guest · 3.2.85 verified</span>
+            <span class="dl-cta">Open Play Store
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m0 0-5-5m5 5-5 5" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+          </a>
+        </div>
+      </div>
+
+      <div class="vm-media reveal">
+        <div class="video-card">
+          <div class="video-shell" data-video-id="2cJzlcjh_Hs"
+               data-video-title="Virtual Master Android Clone | How to activate the Virtual Android Machine on Android">
+            <div class="video-facade">
+              <img class="video-thumb"
+                   src="https://i.ytimg.com/vi/2cJzlcjh_Hs/hqdefault.jpg"
+                   alt="Video thumbnail: Virtual Master Android Clone — how to activate a virtual Android machine on Android"
+                   loading="lazy" width="480" height="360">
+              <button class="video-play" type="button" aria-label="Play the Virtual Master walkthrough">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 5.6 18.4 12 8.5 18.4V5.6Z"/></svg>
+              </button>
+              <span class="video-badge">Virtual Master</span>
+            </div>
+          </div>
+          <div class="video-meta">
+            <p class="video-title">Virtual Master Android Clone — how to activate a virtual Android machine on Android</p>
+            <p class="video-sub">Use it to create the guest first; the Relocation import happens inside the VM.</p>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="table">
+            <caption>Verified configuration</caption>
+            <tbody>
+              <tr><th scope="row">Virtual Master</th><td>3.2.85</td></tr>
+              <tr><th scope="row">Guest OS</th><td>Android 9 / API 28, arm64, ROM 1059</td></tr>
+              <tr><th scope="row">Guest Magisk runtime</th><td>25200 (6066b5cf)</td></tr>
+              <tr><th scope="row">Working arrangement</th><td>physical phone → Virtual Master guest → Relocation + compatible framework + authorised Camera1 target</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ LSPOSED ============================ -->
+<section class="section" id="lsposed">
+  <div class="shell">
+    <header class="sec-head reveal">
+      <span class="sec-index">05</span>
+      <div>
+        <h2>Scope the camera hook<br><em>to the app you are testing.</em></h2>
+        <p class="sec-lead">
+          Installed and enabled is not the same as scoped — and a scoped module is
+          not the same as a verified capture.
+        </p>
+      </div>
+    </header>
+
+    <div class="split reveal">
+      <div>
+        <h3>Install it the supported way</h3>
+        <ol class="steps steps-compact">
+          <li><span class="step-num">1</span><div><h4>Install as a Magisk module</h4><p>Guest Magisk → Modules → <strong>Install from storage</strong> and pick the LSPosed archive. Follow the <a href="https://github.com/LSPosed/LSPosed/wiki/How-to-use-it">official LSPosed setup</a> for the correct flavor.</p></div></li>
+          <li><span class="step-num">2</span><div><h4>Enable Zygisk and reboot</h4><p>Zygisk must be on and the runtime must actually restart for the module to load.</p></div></li>
+          <li><span class="step-num">3</span><div><h4>Pick the scope</h4><p>Open the LSPosed manager and select only the app under test. System Framework, Android System, System UI, Magisk and unrelated apps are <strong>not</strong> required for camera replacement.</p></div></li>
+          <li><span class="step-num">4</span><div><h4>Verify per target</h4><p>For each target: preview appears, the JPEG callback arrives, and the file lands in the Gallery. These are three separate checks.</p></div></li>
+        </ol>
+
+        <div class="dl-actions dl-actions-inline">
+          <a class="dl-card" href="assets/LSPosed-v1.9.2-zygisk.zip" download>
+            <span class="dl-name">LSPosed</span>
+            <span class="dl-desc">Zygisk module · v1.9.2 release</span>
+            <span class="dl-cta">Download
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m0 0-5-5m5 5-5 5" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+          </a>
+        </div>
+      </div>
+
+      <aside class="panel-aside panel-aside-standalone">
+        <h4>Scope: keep it tight</h4>
+        <p>In a verified session the scope was narrowed to the camera test app, with <strong>System Framework</strong> and <strong>Magisk</strong> deliberately deselected. The module was never scoped to unrelated apps.</p>
+        <h4>Still experimental</h4>
+        <p>The Camera2 / CameraX backend is opt-in and default-off, and it is documented for Android 9 with explicit limits. The LSPatch injection backend is not implemented, so a patched APK is not part of this flow.</p>
+        <h4>Restore cleanly</h4>
+        <p>Uninstalling the module and restarting the guest returns the guest to its default camera behaviour. Uninstalling the Relocation app does not restore the host’s data — uninstalling is not a data-wipe method.</p>
+      </aside>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ MAGISK ============================ -->
+<section class="section" id="magisk">
+  <div class="shell">
+    <header class="sec-head reveal">
+      <span class="sec-index">06</span>
+      <div>
+        <h2>Root the guest,<br><em>not the phone.</em></h2>
+        <p class="sec-lead">
+          Magisk provides the Zygisk runtime that LSPosed needs. In the tested
+          setup the root runtime lives inside a Virtual Master guest, so the host
+          phone is never unlocked, flashed or rooted.
+        </p>
+      </div>
+    </header>
+
+    <div class="grid-2 grid-border reveal">
+      <div class="cell">
+        <span class="cell-index">Guest</span>
+        <h3>Inside the guest</h3>
+        <ul class="checks">
+          <li>Import the official Magisk release through Virtual Master’s own UI</li>
+          <li>Confirm the runtime the guest actually uses — the VM ships its own bundled Magisk, and an imported APK’s version can differ from the VM runtime version</li>
+          <li>Magisk → Settings → <strong>Zygisk ON</strong>, then verify <strong>Zygisk: Yes</strong> on Magisk Home</li>
+          <li>Restart with the VM’s outer <strong>Restart VM</strong>; an in-guest reboot can leave the guest core process in a warning state</li>
+        </ul>
+        <div class="dl-actions dl-actions-inline">
+          <a class="dl-card" href="assets/Magisk.apk" download>
+            <span class="dl-name">Magisk</span>
+            <span class="dl-desc">Root runtime · v30.7 release</span>
+            <span class="dl-cta">Download
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m0 0-5-5m5 5-5 5" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+          </a>
+        </div>
+      </div>
+
+      <div class="cell cell-warn">
+        <span class="cell-index">Host</span>
+        <h3>Before you touch a physical phone</h3>
+        <ul class="checks">
+          <li>Relocation never triggers a data wipe, and switching the module on or off is not a factory reset</li>
+          <li>Unlocking a physical bootloader through Android’s documented flow can erase device data</li>
+          <li>Do not treat “zero-wipe root guaranteed” as a fact; an unlocked device still carries firmware-specific risk</li>
+          <li>This project’s own setup never unlocked, flashed or rooted the host bootloader</li>
+        </ul>
+        <p class="links">
+          <a href="https://topjohnwu.github.io/Magisk/install.html">Official Magisk installation guide</a>
+          <a href="https://source.android.com/docs/core/architecture/bootloader/locking_unlocking">Android bootloader documentation</a>
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ FAQ ============================ -->
+<section class="section" id="faq">
+  <div class="shell shell-narrow">
+    <header class="sec-head reveal">
+      <span class="sec-index">07</span>
+      <div>
+        <h2>Questions that<br><em>come up first.</em></h2>
+        <p class="sec-lead">
+          Answers reflect the current implementation. Menu labels and
+          compatibility change with Android and OEM versions.
+        </p>
+      </div>
+    </header>
+
+    <div class="accordion reveal" data-accordion>
+      <details class="acc-item">
+        <summary>Do I need root for the core app?<span class="acc-icon" aria-hidden="true"></span></summary>
+        <div class="acc-body">
+          <p>No. Mock location and the internal virtual camera work on a normal non-rooted phone. Root is only involved when you want the embedded Camera1 module to reach <em>other</em> camera apps, which is the LSPosed / Magisk path described above.</p>
+        </div>
+      </details>
+
+      <details class="acc-item">
+        <summary>How do I install the APK on a second device?<span class="acc-icon" aria-hidden="true"></span></summary>
+        <div class="acc-body">
+          <p>Copy <code>build/app/outputs/flutter-apk/app-debug.apk</code> to the target phone and open it with a file manager, allowing “Install unknown apps” for that installer only. Choose <strong>Update</strong> over an existing installation — do not uninstall or clear storage. The signing certificate must match: a debug key generated on another computer is not automatically the same key. If you see <code>INSTALL_FAILED_UPDATE_INCOMPATIBLE</code> or “App not installed”, check the package and signing key first; uninstalling is not the first solution.</p>
+        </div>
+      </details>
+
+      <details class="acc-item">
+        <summary>Does the app bypass Android security?<span class="acc-icon" aria-hidden="true"></span></summary>
+        <div class="acc-body">
+          <p>No. Android requires you to explicitly select Relocation as the mock location app in Developer Options. <code>ACCESS_MOCK_LOCATION</code> is declared only so the app appears in that list; it is never granted automatically. Root, hidden-API and anti-spoofing tricks are deliberately not used.</p>
+        </div>
+      </details>
+
+      <details class="acc-item">
+        <summary>What happens after a reboot or if the process is killed?<span class="acc-icon" aria-hidden="true"></span></summary>
+        <div class="acc-body">
+          <p>The simulation does not restart by itself. There is no reboot receiver. The app is a foreground service that keeps publishing while the app is backgrounded, and it re-syncs to the real fix when you reset the location in Settings.</p>
+        </div>
+      </details>
+
+      <details class="acc-item">
+        <summary>Why does another camera app still show the real camera?<span class="acc-icon" aria-hidden="true"></span></summary>
+        <div class="acc-body">
+          <p>Because that path needs the framework, the scope and a verified target. “Module available” or “module ready” never means “active in every app”. Check three things separately for each target: the preview appears, the JPEG callback arrives, and the file is saved. On a standard non-rooted phone the current build cannot hand selected media to another ordinary camera app.</p>
+        </div>
+      </details>
+
+      <details class="acc-item">
+        <summary>Does Virtual Master replace my host camera app?<span class="acc-icon" aria-hidden="true"></span></summary>
+        <div class="acc-body">
+          <p>No. A guest Relocation only affects processes inside the guest. The target camera app has to be installed in the same guest, and the guest framework only applies to that guest. Guest Gallery output is not automatically copied to the host Gallery.</p>
+        </div>
+      </details>
+
+      <details class="acc-item">
+        <summary>Which Android versions are supported?<span class="acc-icon" aria-hidden="true"></span></summary>
+        <div class="acc-body">
+          <p>Relocation requires Android 8.0 / API 26 or newer. The experimental Camera2 backend is documented for Android 9 only and is default-off. The verified Virtual Master configuration is an Android 9 / API 28 arm64 guest. Compatibility with other ROMs, OEMs and Android versions has to be re-tested on each device.</p>
+        </div>
+      </details>
+
+      <details class="acc-item">
+        <summary>Is the map service free?<span class="acc-icon" aria-hidden="true"></span></summary>
+        <div class="acc-body">
+          <p>Yes. The map uses OpenFreeMap styles with no API key, no usage limits and no account. Road data comes from OpenStreetMap via Overpass for the road graph and A* routing.</p>
+        </div>
+      </details>
+
+      <details class="acc-item">
+        <summary>Can I use this on someone else’s phone or for anything that misleads people?<span class="acc-icon" aria-hidden="true"></span></summary>
+        <div class="acc-body">
+          <p>Only on devices you own or control, and only for testing your own software. Relocation is a test rig: it publishes a mock fix that Android visibly flags, and it is not intended to deceive third parties, evade location-based policy, or gain access to services you are not authorised to test.</p>
+        </div>
+      </details>
+
+      <details class="acc-item">
+        <summary>Where do I find the full documentation?<span class="acc-icon" aria-hidden="true"></span></summary>
+        <div class="acc-body">
+          <p>In the repository under <code>docs/</code>: the complete setup and troubleshooting guide, the native camera API notes, the Camera2 compatibility and limits, the virtual camera module reference, and the executed verification results. Every device-specific limitation is recorded there rather than smoothed over.</p>
+        </div>
+      </details>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ RESPONSIBLE USE ============================ -->
+<section class="band">
+  <div class="shell band-inner reveal">
+    <div>
+      <span class="band-index" aria-hidden="true">08</span>
+      <h2>Use it on devices you control</h2>
+      <p>
+        Relocation is a developer test rig. It publishes a mock location that
+        Android flags in the system UI, and it never bypasses the platform’s own
+        permission model. Use it on hardware you own or are authorised to test.
+      </p>
+    </div>
+    <a class="btn btn-ghost btn-onink" href="#faq">Read the FAQ</a>
+  </div>
+</section>
+
+<!-- ============================ CTA ============================ -->
+<section class="cta">
+  <div class="shell">
+    <div class="cta-card reveal">
+      <span class="cta-mark" aria-hidden="true">
+        <img src="assets/relocation.png" alt="" width="56" height="56">
+      </span>
+      <h2>Take the rig<br><em>for a drive.</em></h2>
+      <p>One APK, four tabs, and a map that costs nothing. Set it up in about five minutes.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary btn-onink" href="assets/relocation.apk.zip" download>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0 4.5-4.5M12 15l-4.5-4.5M5 19h14" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          Download APK (.zip)
+        </a>
+        <a class="btn btn-ghost btn-onink" href="#download">All downloads</a>
+      </div>
+      <p class="cta-meta">Android 8.0+ · min SDK 26 · <code>com.relocation.app</code></p>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<!-- ============================ FOOTER ============================ -->
+<footer class="site-footer">
+  <div class="shell footer-grid">
+    <div class="footer-brand">
+      <a class="brand" href="#top">
+        <span class="brand-mark" aria-hidden="true">
+          <img src="assets/relocation.svg" alt="" width="28" height="28">
+        </span>
+        <span class="brand-name">Relocation</span>
+      </a>
+      <p>
+        A Flutter + native Kotlin app for testing mock locations and camera
+        behaviour on a developer-controlled Android device.
+      </p>
+      <p class="footer-meta">
+        Package <code>com.relocation.app</code> · min SDK 26 · target SDK current stable
+      </p>
+    </div>
+
+    <nav class="footer-col" aria-label="Product">
+      <h3>Product</h3>
+      <a href="#features">Features</a>
+      <a href="#app">The app</a>
+      <a href="#virtual-master">Virtual Master</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+
+    <nav class="footer-col" aria-label="Downloads">
+      <h3>Downloads</h3>
+      <a href="assets/relocation.apk.zip" download>Relocation APK (.zip)</a>
+      <a href="assets/download_all.zip" download>All files (.zip)</a>
+      <a href="https://play.google.com/store/apps/details?id=com.clone.android.dual.space">Virtual Master</a>
+      <a href="assets/LSPosed-v1.9.2-zygisk.zip" download>LSPosed v1.9.2</a>
+      <a href="assets/Magisk.apk" download>Magisk v30.7</a>
+    </nav>
+
+    <nav class="footer-col" aria-label="Project">
+      <h3>Project</h3>
+      <a href="https://github.com/code-abdulrehman/mock_location_app">Source code</a>
+    </nav>
+  </div>
+
+  <div class="shell footer-bottom">
+    <p>© <span id="year">2026</span> Relocation — for devices you own or control.</p>
+    <p class="footer-note">
+      Not affiliated with Google, Magisk, LSPosed or Virtual Master. Third-party
+      names belong to their respective owners.
+    </p>
+  </div>
+</footer>
+
+<button class="to-top" id="to-top" type="button" aria-label="Back to top" hidden>
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6m0 0-6 6m6-6 6 6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+</button>
+
+<script src="assets/app.js" defer></script>
+</body>
+</html>
