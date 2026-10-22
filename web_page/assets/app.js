@@ -70,19 +70,6 @@
     var timer = null;
     var paused = false;
 
-    function progressBarOf() {
-      return group.querySelector('.tab-auto > span, .mock-progress > span');
-    }
-
-    function restartProgress() {
-      var bar = progressBarOf();
-      if (!bar) return;
-      bar.style.animation = 'none';
-      /* force reflow so the animation restarts */
-      void bar.offsetWidth;
-      bar.style.animation = '';
-    }
-
     function select(tab, manual) {
       tabs.forEach(function (candidate) {
         var panel = document.getElementById(candidate.getAttribute('aria-controls'));
@@ -97,7 +84,6 @@
       });
 
       if (!autoDelay) return;
-      restartProgress();
       schedule();
     }
 
@@ -126,7 +112,6 @@
       if (value) {
         stop();
       } else {
-        restartProgress();
         schedule();
       }
     }
@@ -159,7 +144,6 @@
         if (document.hidden) {
           stop();
         } else if (!paused) {
-          restartProgress();
           schedule();
         }
       });
@@ -264,4 +248,66 @@
   /* ---------------------------------------------------------- footer year */
   var year = document.getElementById('year');
   if (year) year.textContent = String(new Date().getFullYear());
+
+  /* ------------------------------------------------ live clock + signal */
+  var clockNodes = document.querySelectorAll('.mock-time');
+
+  function pad2(value) { return value < 10 ? '0' + value : String(value); }
+
+  function renderClock() {
+    var now = new Date();
+    var text = now.getHours() + ':' + pad2(now.getMinutes()) + ':' + pad2(now.getSeconds());
+    clockNodes.forEach(function (node) { node.textContent = text; });
+  }
+
+  if (clockNodes.length) {
+    renderClock();
+    window.setInterval(renderClock, 1000);
+  }
+
+  var signalNodes = document.querySelectorAll('.mock-signal');
+  var connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+
+  function signalLevel() {
+    if (navigator.onLine === false) return 0;
+    if (!connection) return 3;
+    if (connection.saveData) return 1;
+    switch (connection.effectiveType) {
+      case 'slow-2g':
+      case '2g':
+        return 1;
+      case '3g':
+        return 2;
+      case '4g':
+        return typeof connection.downlink === 'number' && connection.downlink >= 10 ? 4 : 3;
+      default:
+        return 3;
+    }
+  }
+
+  function renderSignal() {
+    var level = signalLevel();
+    var labels = [
+      'Offline',
+      'Weak connection',
+      'Fair connection',
+      'Good connection',
+      'Excellent connection'
+    ];
+    signalNodes.forEach(function (node) {
+      for (var i = 0; i <= 4; i += 1) node.classList.remove('lv-' + i);
+      node.classList.add('lv-' + level);
+      node.setAttribute('aria-label', labels[level]);
+      node.setAttribute('title', labels[level]);
+    });
+  }
+
+  if (signalNodes.length) {
+    renderSignal();
+    window.addEventListener('online', renderSignal);
+    window.addEventListener('offline', renderSignal);
+    if (connection && connection.addEventListener) {
+      connection.addEventListener('change', renderSignal);
+    }
+  }
 })();
