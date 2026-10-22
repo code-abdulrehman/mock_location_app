@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:mock_location_app/main.dart';
+import 'package:provider/provider.dart';
+import 'package:relocation/controllers/simulation_controller.dart';
+import 'package:relocation/screens/location_screen.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -61,8 +63,7 @@ void main() {
               return 1; // granted
             case 'requestPermissions':
               final arguments =
-                  (call.arguments as List<dynamic>? ?? <dynamic>[])
-                      .cast<int>();
+                  (call.arguments as List<dynamic>? ?? <dynamic>[]).cast<int>();
               return <int, int>{
                 for (final int permission in arguments) permission: 1,
               };
@@ -86,7 +87,24 @@ void main() {
   });
 
   Future<void> pumpApp(WidgetTester tester) async {
-    await tester.pumpWidget(const MyApp());
+    // Portrait phone: the tab bar only exists in portrait.
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => SimulationController()..loadSettings(),
+        child: const MaterialApp(home: LocationScreen()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  /// The Map tab is the default; the Phase 1 assertions live on Override.
+  Future<void> pumpOverrideTab(WidgetTester tester) async {
+    await pumpApp(tester);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
   }
@@ -97,13 +115,13 @@ void main() {
   }
 
   testWidgets('shows the current location and default inputs', (tester) async {
-    await pumpApp(tester);
+    await pumpOverrideTab(tester);
 
-    expect(find.text('Mock Location Tester'), findsOneWidget);
-    expect(find.text('24.860700'), findsOneWidget);
-    expect(find.text('67.001100'), findsOneWidget);
+    expect(find.text('Relocation'), findsOneWidget);
+    // Latitude + longitude share a single line (user request).
+    expect(find.text('24.860700, 67.001100'), findsOneWidget);
     expect(find.text('GRANTED'), findsOneWidget);
-    expect(find.text('Mock Location: OFF'), findsOneWidget);
+    expect(find.text('Relocation: OFF'), findsOneWidget);
 
     final latField = tester.widget<TextFormField>(
       find.widgetWithText(TextFormField, '24.8607'),
@@ -114,13 +132,16 @@ void main() {
   });
 
   testWidgets('rejects an out of range latitude', (tester) async {
-    await pumpApp(tester);
+    await pumpOverrideTab(tester);
 
     await tester.enterText(
       find.widgetWithText(TextFormField, '24.8607'),
       '120',
     );
-    final primaryButton = find.widgetWithText(ElevatedButton, 'Change Location');
+    final primaryButton = find.widgetWithText(
+      ElevatedButton,
+      'Change Location',
+    );
     await tester.ensureVisible(primaryButton);
     await tester.pump();
     await tester.tap(primaryButton);
@@ -130,18 +151,24 @@ void main() {
     expect(find.text('Must be between -90 and 90'), findsOneWidget);
     expect(find.textContaining('Fix the highlighted fields'), findsOneWidget);
     expect(
-      locationCalls.any((MethodCall call) => call.method == 'startMockLocation'),
+      locationCalls.any(
+        (MethodCall call) => call.method == 'startMockLocation',
+      ),
       isFalse,
     );
 
     await disposeApp(tester);
   });
 
-  testWidgets('starts mock location with the entered coordinates',
-      (tester) async {
-    await pumpApp(tester);
+  testWidgets('starts the relocation with the entered coordinates', (
+    tester,
+  ) async {
+    await pumpOverrideTab(tester);
 
-    final primaryButton = find.widgetWithText(ElevatedButton, 'Change Location');
+    final primaryButton = find.widgetWithText(
+      ElevatedButton,
+      'Change Location',
+    );
     await tester.ensureVisible(primaryButton);
     await tester.pump();
     await tester.tap(primaryButton);
@@ -157,25 +184,28 @@ void main() {
     expect(arguments['latitude'], 24.8607);
     expect(arguments['longitude'], 67.0011);
 
-    expect(find.text('Mock Location: ON'), findsOneWidget);
+    expect(find.text('Relocation: ON'), findsOneWidget);
     expect(find.text('Update Coordinates'), findsOneWidget);
 
     await disposeApp(tester);
   });
 
-  testWidgets('stops a running mock location', (tester) async {
-    await pumpApp(tester);
+  testWidgets('stops a running relocation', (tester) async {
+    await pumpOverrideTab(tester);
 
-    final primaryButton = find.widgetWithText(ElevatedButton, 'Change Location');
+    final primaryButton = find.widgetWithText(
+      ElevatedButton,
+      'Change Location',
+    );
     await tester.ensureVisible(primaryButton);
     await tester.pump();
     await tester.tap(primaryButton);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
 
-    expect(find.text('Mock Location: ON'), findsOneWidget);
+    expect(find.text('Relocation: ON'), findsOneWidget);
 
-    final stopButton = find.widgetWithText(ElevatedButton, 'Stop Mock');
+    final stopButton = find.widgetWithText(ElevatedButton, 'Stop Relocation');
     await tester.ensureVisible(stopButton);
     await tester.pump();
     await tester.tap(stopButton);
@@ -186,22 +216,20 @@ void main() {
       locationCalls.any((MethodCall call) => call.method == 'stopMockLocation'),
       isTrue,
     );
-    expect(find.text('Mock Location: OFF'), findsOneWidget);
+    expect(find.text('Relocation: OFF'), findsOneWidget);
     expect(find.text('Change Location'), findsOneWidget);
 
     await disposeApp(tester);
   });
 
-  testWidgets('warns when the app is not the selected mock location app',
-      (tester) async {
+  testWidgets('warns when the app is not the selected override app', (
+    tester,
+  ) async {
     mockAppSelected = false;
-    await pumpApp(tester);
+    await pumpOverrideTab(tester);
 
     expect(find.text('NOT SELECTED'), findsOneWidget);
-    expect(
-      find.text('Mock Location App Not Selected'),
-      findsOneWidget,
-    );
+    expect(find.text('Relocation App Not Selected'), findsOneWidget);
     expect(
       find.widgetWithText(ElevatedButton, 'Open Developer Settings'),
       findsOneWidget,

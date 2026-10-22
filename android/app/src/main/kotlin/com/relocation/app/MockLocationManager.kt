@@ -1,4 +1,4 @@
-package com.example.mock_location_app
+package com.relocation.app
 
 import android.Manifest
 import android.app.AppOpsManager
@@ -35,7 +35,14 @@ class MockLocationManager private constructor(context: Context) {
         /** The provider overridden by this app, so every app sees the mock fix. */
         const val PROVIDER = LocationManager.GPS_PROVIDER
 
-        const val UPDATE_INTERVAL_MS = 1000L
+        /**
+         * Publish cadence (spec §10): 2500 ms default, live configurable in
+         * 500..10000 ms without restarting the session.
+         */
+        const val DEFAULT_UPDATE_INTERVAL_MS = 2500L
+        const val MIN_UPDATE_INTERVAL_MS = 500L
+        const val MAX_UPDATE_INTERVAL_MS = 10000L
+
         private const val ACCURACY_METERS = 3.0f
 
         @Volatile
@@ -80,15 +87,21 @@ class MockLocationManager private constructor(context: Context) {
 
     private var targetLatitude = 0.0
     private var targetLongitude = 0.0
+    private var targetSpeed = 0f
+    private var targetBearing = 0f
+    private var targetAltitude = 0.0
     private var registered = false
     private var publishing = false
     private var running = false
+
+    @Volatile
+    private var publishIntervalMs = DEFAULT_UPDATE_INTERVAL_MS
 
     private val publishRunnable = object : Runnable {
         override fun run() {
             if (!publishing) return
             publish()
-            handler.postDelayed(this, UPDATE_INTERVAL_MS)
+            handler.postDelayed(this, publishIntervalMs)
         }
     }
 
@@ -114,11 +127,39 @@ class MockLocationManager private constructor(context: Context) {
     @Synchronized
     @Throws(SecurityException::class, IllegalArgumentException::class)
     fun start(latitude: Double, longitude: Double) {
+        // Coord-only variant: preserves speed/bearing/altitude already set by
+        // a fuller call (the foreground service re-enters through this path).
+        start(latitude, longitude, targetSpeed, targetBearing, targetAltitude)
+    }
+
+    /**
+     * Registers the test provider and starts publishing the given fix,
+     * including speed (m/s) and bearing (degrees) per spec §9.
+     *
+     * Safe to call repeatedly: registration only happens once, later calls
+     * simply replace the target state.
+     *
+     * @throws SecurityException when the app lacks location permission or is
+     * not selected as the mock location app.
+     * @throws IllegalArgumentException when the provider cannot be created.
+     */
+    @Synchronized
+    @Throws(SecurityException::class, IllegalArgumentException::class)
+    fun start(
+        latitude: Double,
+        longitude: Double,
+        speedMetersPerSecond: Float,
+        bearingDegrees: Float,
+        altitudeMeters: Double
+    ) {
         validateCoordinates(latitude, longitude)
         ensureAllowed()
 
         targetLatitude = latitude
         targetLongitude = longitude
+        targetSpeed = speedMetersPerSecond.coerceAtLeast(0f)
+        targetBearing = normalizeBearing(bearingDegrees)
+        targetAltitude = altitudeMeters
 
         if (!registered) {
             registerProvider()
@@ -128,28 +169,68 @@ class MockLocationManager private constructor(context: Context) {
         if (!publishing) {
             publishing = true
             handler.removeCallbacks(publishRunnable)
-            handler.postDelayed(publishRunnable, UPDATE_INTERVAL_MS)
+            handler.postDelayed(publishRunnable, publishIntervalMs)
         }
 
         publish()
         running = true
-        Log.i(TAG, "Mock location started at $latitude, $longitude")
+        Log.i(
+            TAG,
+            "Relocation started at $latitude, $longitude " +
+                "(speed=${targetSpeed}m/s, bearing=$targetBearing)"
+        )
     }
 
     /** Replaces the coordinates being published without restarting the loop. */
     @Synchronized
     @Throws(SecurityException::class, IllegalArgumentException::class)
     fun update(latitude: Double, longitude: Double) {
+        update(latitude, longitude, targetSpeed, targetBearing, targetAltitude)
+    }
+
+    /** Full fix update: coordinates + speed/bearing/altitude (spec §9). */
+    @Synchronized
+    @Throws(SecurityException::class, IllegalArgumentException::class)
+    fun update(
+        latitude: Double,
+        longitude: Double,
+        speedMetersPerSecond: Float,
+        bearingDegrees: Float,
+        altitudeMeters: Double
+    ) {
         validateCoordinates(latitude, longitude)
         if (!running) {
-            start(latitude, longitude)
+            start(latitude, longitude, speedMetersPerSecond, bearingDegrees, altitudeMeters)
             return
         }
         targetLatitude = latitude
         targetLongitude = longitude
+        targetSpeed = speedMetersPerSecond.coerceAtLeast(0f)
+        targetBearing = normalizeBearing(bearingDegrees)
+        targetAltitude = altitudeMeters
         publish()
-        Log.i(TAG, "Mock location updated to $latitude, $longitude")
+        Log.i(TAG, "Relocation updated to $latitude, $longitude")
     }
+
+    /**
+     * Live publish interval change (spec §10): clamped to
+     * [MIN_UPDATE_INTERVAL_MS]..[MAX_UPDATE_INTERVAL_MS] and rescheduled
+     * without restarting the session.
+     */
+    @Synchronized
+    fun setInterval(intervalMs: Long) {
+        val clamped = intervalMs.coerceIn(MIN_UPDATE_INTERVAL_MS, MAX_UPDATE_INTERVAL_MS)
+        if (clamped == publishIntervalMs) return
+        publishIntervalMs = clamped
+        if (publishing) {
+            handler.removeCallbacks(publishRunnable)
+            handler.postDelayed(publishRunnable, publishIntervalMs)
+        }
+        Log.i(TAG, "Publish interval set to $publishIntervalMs ms")
+    }
+
+    val intervalMs: Long
+        get() = publishIntervalMs
 
     /** Stops publishing and restores the normal provider behaviour. */
     @Synchronized
@@ -157,6 +238,9 @@ class MockLocationManager private constructor(context: Context) {
         publishing = false
         handler.removeCallbacks(publishRunnable)
         running = false
+        targetSpeed = 0f
+        targetBearing = 0f
+        targetAltitude = 0.0
 
         if (registered) {
             try {
@@ -168,7 +252,7 @@ class MockLocationManager private constructor(context: Context) {
             }
             registered = false
         }
-        Log.i(TAG, "Mock location stopped")
+        Log.i(TAG, "Relocation stopped")
     }
 
     // ----------------------------------------------------------------- private
@@ -184,6 +268,13 @@ class MockLocationManager private constructor(context: Context) {
         }
     }
 
+    private fun normalizeBearing(bearing: Float): Float {
+        if (bearing.isNaN()) return 0f
+        var normalized = bearing % 360f
+        if (normalized < 0f) normalized += 360f
+        return normalized
+    }
+
     private fun ensureAllowed() {
         val granted = ContextCompat.checkSelfPermission(
             context, Manifest.permission.ACCESS_FINE_LOCATION
@@ -197,8 +288,8 @@ class MockLocationManager private constructor(context: Context) {
         }
         if (!isMockLocationAppSelected(context)) {
             throw SecurityException(
-                "App is not selected as the mock location app. " +
-                    "Developer Options -> Select mock location app"
+                "App is not selected as the location override app. " +
+                    "Developer Options -> pick this app"
             )
         }
     }
@@ -258,7 +349,7 @@ class MockLocationManager private constructor(context: Context) {
                 registerProvider()
                 locationManager.setTestProviderLocation(PROVIDER, location)
             } catch (retry: Exception) {
-                Log.e(TAG, "Unable to publish mock location", retry)
+                Log.e(TAG, "Unable to publish relocation fix", retry)
                 stop()
             }
         }
@@ -271,8 +362,9 @@ class MockLocationManager private constructor(context: Context) {
             accuracy = ACCURACY_METERS
             time = System.currentTimeMillis()
             elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
-            bearing = 0f
-            speed = 0f
+            bearing = targetBearing
+            speed = targetSpeed
+            altitude = targetAltitude
             verticalAccuracyMeters = ACCURACY_METERS
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 bearingAccuracyDegrees = 1f

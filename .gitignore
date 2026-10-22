@@ -46,3 +46,9 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Kotlin local build sessions
+/android/.kotlin/
+
+# Large Android APK artifacts (serve zipped bundles instead)
+web_page/assets/*.apk

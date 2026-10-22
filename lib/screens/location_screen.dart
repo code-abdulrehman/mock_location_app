@@ -2,7 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 
+import '../controllers/simulation_controller.dart';
 import '../services/location_service.dart';
 import '../services/permission_service.dart';
 
@@ -21,6 +23,8 @@ class _LocationScreenState extends State<LocationScreen> {
       TextEditingController(text: '24.8607');
   final TextEditingController _lngController =
       TextEditingController(text: '67.0011');
+  final FocusNode _latFocus = FocusNode();
+  final FocusNode _lngFocus = FocusNode();
 
   double currentLat = 0.0;
   double currentLng = 0.0;
@@ -35,20 +39,51 @@ class _LocationScreenState extends State<LocationScreen> {
   String infoMsg = '';
 
   Timer? _pollTimer;
+  bool _formSeeded = false;
+  late final SimulationController _simulation;
 
   @override
   void initState() {
     super.initState();
+    _simulation = context.read<SimulationController>();
+    _simulation.addListener(_onSimulationChanged);
+    _simulation.fix.addListener(_onFixChanged);
     _bootstrap();
     _pollTimer = Timer.periodic(_pollInterval, (_) => _pollStatus());
   }
 
   @override
   void dispose() {
+    _simulation.removeListener(_onSimulationChanged);
+    _simulation.fix.removeListener(_onFixChanged);
     _pollTimer?.cancel();
+    _latFocus.dispose();
+    _lngFocus.dispose();
     _latController.dispose();
     _lngController.dispose();
     super.dispose();
+  }
+
+  /// Mirror of the shared simulation state: whatever Tab 2 starts must show
+  /// up here instantly (spec §8).
+  void _onSimulationChanged() {
+    if (!mounted) return;
+    setState(() => isMockActive = _simulation.mockActive);
+  }
+
+  /// Map <-> Override sync (user request): whenever the simulated fix
+  /// changes anywhere else (map recenter, driving, reset), mirror the new
+  /// position into the inputs — unless the user is typing in one of them.
+  void _onFixChanged() {
+    if (!mounted) return;
+    final fix = _simulation.fix.value;
+    if (fix.latitude == 0 && fix.longitude == 0) return;
+    if (_latFocus.hasFocus || _lngFocus.hasFocus) return;
+    final lat = double.parse(fix.latitude.toStringAsFixed(6)).toString();
+    final lng = double.parse(fix.longitude.toStringAsFixed(6)).toString();
+    if (_latController.text != lat) _latController.text = lat;
+    if (_lngController.text != lng) _lngController.text = lng;
+    _formSeeded = true;
   }
 
   // ---------------------------------------------------------------- lifecycle
@@ -61,6 +96,9 @@ class _LocationScreenState extends State<LocationScreen> {
   }
 
   Future<void> _pollStatus() async {
+    // Permission text is polled too: a grant made in Settings / Cam / system
+    // settings must show up here without restarting (persistence request).
+    await _refreshPermissionText();
     await _refreshCurrentLocation();
     await _refreshMockStatus();
     await _refreshMockAppSelected();
@@ -79,6 +117,17 @@ class _LocationScreenState extends State<LocationScreen> {
       final lat = (data['latitude'] as num?)?.toDouble();
       final lng = (data['longitude'] as num?)?.toDouble();
       if (lat == null || lng == null) return;
+      _simulation.setRealDeviceLocation(lat, lng);
+      // Default coordinates = the user's real location, but never clobber
+      // input the user has already edited (the placeholder defaults are the
+      // only values we replace).
+      if (!_formSeeded &&
+          _latController.text == '24.8607' &&
+          _lngController.text == '67.0011') {
+        _latController.text = '$lat';
+        _lngController.text = '$lng';
+        _formSeeded = true;
+      }
       setState(() {
         currentLat = lat;
         currentLng = lng;
@@ -139,63 +188,30 @@ class _LocationScreenState extends State<LocationScreen> {
     });
 
     try {
-      if (!await PermissionService.requestLocationPermission()) {
-        await _refreshPermissionText();
-        setState(() {
-          permissionText = 'DENIED';
-          errorMsg =
-              'Location permission is required. Enable it in system settings '
-              '(Apps -> Mock Location Tester -> Permissions -> Location).';
-        });
-        return;
-      }
-      await _refreshPermissionText();
-      await PermissionService.requestNotificationPermission();
-
-      final selected = await LocationService.isMockLocationAppSelected();
+      final result = await _simulation.setManualLocation(coords.$1, coords.$2);
       if (!mounted) return;
-      setState(() => mockAppSelected = selected);
-      if (!selected) {
-        setState(() =>
-            errorMsg = 'This app is not selected as the mock location app.\n\n'
-                'Go to: Developer Options -> Select mock location app -> '
-                'select "Mock Location Tester", then press Change Location '
-                'again.');
-        return;
-      }
-
-      if (isMockActive) {
-        await LocationService.updateMockLocation(coords.$1, coords.$2);
-        if (!mounted) return;
-        setState(() => infoMsg =
-            'Coordinates updated to ${coords.$1.toStringAsFixed(5)}, '
-            '${coords.$2.toStringAsFixed(5)}');
-      } else {
-        await LocationService.startMockLocation(coords.$1, coords.$2);
-        if (!mounted) return;
-        setState(() {
-          isMockActive = true;
-          infoMsg = 'Mock location started at ${coords.$1.toStringAsFixed(5)}, '
-              '${coords.$2.toStringAsFixed(5)}';
-        });
-      }
-    } on PlatformException catch (e) {
-      if (!mounted) return;
-      if (e.code == 'MOCK_APP_NOT_SELECTED') {
-        setState(() => mockAppSelected = false);
-      }
-      if (e.code == 'PERMISSION_DENIED') {
+      setState(() {
+        isMockActive = _simulation.mockActive;
+        if (result.mockAppSelected == false) mockAppSelected = false;
+        if (result.success) {
+          final pos =
+              '${coords.$1.toStringAsFixed(5)}, ${coords.$2.toStringAsFixed(5)}';
+          infoMsg = result.startedSession
+              ? 'Relocation started at $pos'
+              : 'Coordinates updated to $pos';
+        } else {
+          errorMsg = result.message ?? 'Unable to start relocation';
+        }
+      });
+      if (result.errorCode == 'PERMISSION_DENIED') {
         await _refreshPermissionText();
       }
-      setState(() => errorMsg = e.message ?? 'Unable to start mock location');
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => errorMsg = 'Unexpected error: $e');
     } finally {
       if (mounted) {
         setState(() => isLoading = false);
       }
       await _refreshMockStatus();
+      await _refreshMockAppSelected();
     }
   }
 
@@ -207,18 +223,16 @@ class _LocationScreenState extends State<LocationScreen> {
     });
 
     try {
-      await LocationService.stopMockLocation();
+      final result = await _simulation.stop();
       if (!mounted) return;
       setState(() {
-        isMockActive = false;
-        infoMsg = 'Mock location stopped. Normal location providers restored.';
+        isMockActive = _simulation.mockActive;
+        if (result.success) {
+          infoMsg = 'Relocation stopped. Normal location providers restored.';
+        } else {
+          errorMsg = result.message ?? 'Unable to stop relocation';
+        }
       });
-    } on PlatformException catch (e) {
-      if (!mounted) return;
-      setState(() => errorMsg = e.message ?? 'Unable to stop mock location');
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => errorMsg = 'Unexpected error: $e');
     } finally {
       if (mounted) {
         setState(() => isLoading = false);
@@ -254,7 +268,7 @@ class _LocationScreenState extends State<LocationScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Mock Location Tester'),
+        title: const Text('Relocation'),
         backgroundColor: Colors.deepPurple,
         foregroundColor: Colors.white,
         actions: [
@@ -275,20 +289,20 @@ class _LocationScreenState extends State<LocationScreen> {
                 title: 'Current Device Location',
                 child: Column(
                   children: [
+                    // Latitude + longitude in ONE line (user request).
                     _infoRow(
-                      'Latitude',
-                      hasLocationFix ? currentLat.toStringAsFixed(6) : '--',
-                    ),
-                    _infoRow(
-                      'Longitude',
-                      hasLocationFix ? currentLng.toStringAsFixed(6) : '--',
+                      'Coordinates',
+                      hasLocationFix
+                          ? '${currentLat.toStringAsFixed(6)}, '
+                              '${currentLng.toStringAsFixed(6)}'
+                          : '--',
                     ),
                     _infoRow('Permission Status', permissionText),
                     _infoRow(
-                      'Mock Location App',
+                      'Selected app',
                       mockAppSelected ? 'SELECTED' : 'NOT SELECTED',
                     ),
-                    _infoRow('Mock Status', isMockActive ? 'ON' : 'OFF'),
+                    _infoRow('Relocation status', isMockActive ? 'ON' : 'OFF'),
                   ],
                 ),
               ),
@@ -301,6 +315,7 @@ class _LocationScreenState extends State<LocationScreen> {
                     children: [
                       TextFormField(
                         controller: _latController,
+                        focusNode: _latFocus,
                         keyboardType:
                             const TextInputType.numberWithOptions(decimal: true, signed: true),
                         decoration: const InputDecoration(
@@ -313,6 +328,7 @@ class _LocationScreenState extends State<LocationScreen> {
                       const SizedBox(height: 12),
                       TextFormField(
                         controller: _lngController,
+                        focusNode: _lngFocus,
                         keyboardType:
                             const TextInputType.numberWithOptions(decimal: true, signed: true),
                         decoration: const InputDecoration(
@@ -369,7 +385,7 @@ class _LocationScreenState extends State<LocationScreen> {
                         foregroundColor: Colors.white,
                         disabledBackgroundColor: Colors.red.shade100,
                       ),
-                      child: const Text('Stop Mock'),
+                      child: const Text('Stop Relocation'),
                     ),
                   ),
                 ],
@@ -387,7 +403,7 @@ class _LocationScreenState extends State<LocationScreen> {
                   ),
                 ),
                 child: Text(
-                  'Mock Location: ${isMockActive ? "ON" : "OFF"}',
+                  'Relocation: ${isMockActive ? "ON" : "OFF"}',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
@@ -399,18 +415,18 @@ class _LocationScreenState extends State<LocationScreen> {
               if (!mockAppSelected) ...[
                 const SizedBox(height: 16),
                 _card(
-                  title: 'Mock Location App Not Selected',
+                  title: 'Relocation App Not Selected',
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        'Android only allows a selected app to inject mock '
+                        'Android only lets one chosen app override '
                         'locations.\n\n'
                         '1. Enable Developer Options (tap Build number 7 times '
                         'in Settings -> About phone).\n'
                         '2. Open Developer Options.\n'
-                        '3. Tap "Select mock location app".\n'
-                        '4. Select "Mock Location Tester".',
+                        '3. Choose this app as the location override app.\n'
+                        '4. Come back and press Change Location.',
                       ),
                       const SizedBox(height: 12),
                       ElevatedButton.icon(

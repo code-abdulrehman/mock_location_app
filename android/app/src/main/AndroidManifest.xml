@@ -3,8 +3,8 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
 
-    <!-- Lets Android list this app under Developer Options -> Select mock
-         location app. -->
+    <!-- Lets Android list this app under Developer Options as the app that
+         may override the device location. -->
     <uses-permission android:name="android.permission.ACCESS_MOCK_LOCATION"/>
 
     <!-- Required for the location foreground service. -->
@@ -14,8 +14,14 @@
     <!-- Android 13+ notification permission for the persistent notification. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 
+    <!-- Saving a stamped photo to Pictures/LocationStamp (legacy devices only;
+         on Android 10+ MediaStore needs no permission). -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28"/>
+
     <application
-        android:label="Mock Location Tester"
+        android:label="Relocation"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
@@ -41,6 +47,19 @@
             </intent-filter>
         </activity>
 
+        <meta-data android:name="xposedmodule" android:value="true" />
+        <meta-data android:name="xposeddescription" android:value="Relocation: opt-in Camera1 simulation for explicitly selected test apps" />
+        <meta-data android:name="xposedminversion" android:value="82" />
+        <meta-data android:name="xposedscope" android:value="com.relocation.app" />
+        <provider android:name=".virtualcamera.hook.HookConfigProvider"
+            android:authorities="com.relocation.app.virtualfeed"
+            android:exported="true" android:grantUriPermissions="false" />
+        <activity android:name=".virtualcamera.hook.Camera1TestActivity" android:exported="false" />
+        <activity android:name=".virtualcamera.hook.Camera2TestActivity" android:exported="false" />
+
+        <!-- Local, bound capture worker; no background feed without authorization. -->
+        <service android:name=".virtualcamera.FrameProcessingService" android:exported="false" />
+
         <!-- Keeps injecting the selected coordinates while the UI is in the
              background. -->
         <service
@@ -61,6 +80,16 @@
 
          In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
     <queries>
+        <!-- Narrow visibility for the user-selected target catalog. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <package android:name="com.topjohnwu.magisk" />
+        <package android:name="me.weishu.kernelsu" />
+        <package android:name="com.rifsxd.ksunext" />
+        <package android:name="org.lsposed.manager" />
+        <package android:name="org.lsposed.lspatch" />
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
